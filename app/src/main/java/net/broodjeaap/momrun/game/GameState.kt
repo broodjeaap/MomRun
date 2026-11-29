@@ -39,6 +39,19 @@ private const val HIT_MARGIN = 0.1f
 private const val HIT_INVINCIBLE_TIME = 1.2f
 private const val CAUGHT_TIME = 1.6f
 private const val BONK_DELAY = 0.45f
+const val MAGNET_TIME = 30f
+/** How far ahead the magnet reaches for cookies, and how fast it pulls them in. */
+private const val MAGNET_RANGE = 14f
+private const val MAGNET_PULL = 8f
+const val SUPER_JUMP_TIME = 30f
+/** High enough to clear a cookie van. */
+private const val SUPER_JUMP_SPEED = 18f
+const val RAIN_TIME = 20f
+private const val RAIN_INTERVAL = 0.25f
+private const val RAIN_HEIGHT = 12f
+private const val RAIN_FALL_SPEED = 9f
+/** With her nightcap on, oma only stays dangerous this long after a crash. */
+private const val SLEEPY_DANGER_TIME = 10f
 
 /** Off screen behind the camera, where oma waits on the start screen. */
 private const val OMA_OFFSTAGE_GAP = 10f
@@ -91,7 +104,8 @@ class Obstacle(val kind: ObstacleKind, val lane: Int, var z: Float) {
     var hitSide = 1f
 }
 
-class Cookie(val lane: Int, var z: Float, val y: Float)
+/** A cookie to grab; cookies from the cookie rain fall at [fallSpeed] until they reach cookie height. */
+class Cookie(var x: Float, var z: Float, var y: Float, var fallSpeed: Float = 0f)
 
 fun laneX(lane: Int) = lane * LANE_WIDTH
 
@@ -148,6 +162,25 @@ class GameState(private val random: Random = Random.Default) {
     /** Seconds since oma caught the kid. */
     var caughtTime = 0f
         private set
+    /** Seconds the cookie magnet keeps working. */
+    var magnetTime = 0f
+        private set
+    /** The shield takes one crash for free. */
+    var hasShield = false
+        private set
+    /** Seconds the springy shoes keep working. */
+    var superJumpTime = 0f
+        private set
+    /** Every cookie counts twice this run. */
+    var doubleCookies = false
+        private set
+    /** Seconds cookies keep falling from the sky. */
+    var rainTime = 0f
+        private set
+    private var untilRainDrop = 0f
+    /** Oma wears her nightcap: she is dangerous for a shorter time after a crash. */
+    var omaSleepy = false
+        private set
     /** Seconds since oma's rolling pin came down; negative before that. */
     val bonkAge get() = caughtTime - BONK_DELAY
     val bonked get() = (phase == Phase.CAUGHT || phase == Phase.GAME_OVER) && bonkAge >= 0f
@@ -182,11 +215,17 @@ class GameState(private val random: Random = Random.Default) {
     /** True while the kid and oma are on the move, so they play their running animations. */
     val moving get() = (phase == Phase.RUNNING || phase == Phase.CAUGHT) && speed > 1f
 
-    /** Starts a fresh run. */
-    fun start() {
+    /** Starts a fresh run, taking along the power-ups bought in the bakery. */
+    fun start(boosts: Set<Boost>) {
         reset()
         phase = Phase.RUNNING
         omaGap = OMA_FAR_GAP
+        magnetTime = if (Boost.MAGNET in boosts) MAGNET_TIME else 0f
+        hasShield = Boost.SHIELD in boosts
+        superJumpTime = if (Boost.SPRING_SHOES in boosts) SUPER_JUMP_TIME else 0f
+        doubleCookies = Boost.DOUBLE in boosts
+        rainTime = if (Boost.RAIN in boosts) RAIN_TIME else 0f
+        omaSleepy = Boost.NIGHTCAP in boosts
     }
 
     /** Back to the start screen with a fresh, empty street. */
@@ -230,6 +269,12 @@ class GameState(private val random: Random = Random.Default) {
         shake = 0f
         dangerTime = 0f
         caughtTime = 0f
+        magnetTime = 0f
+        hasShield = false
+        superJumpTime = 0f
+        doubleCookies = false
+        rainTime = 0f
+        omaSleepy = false
         omaGap = OMA_OFFSTAGE_GAP
         omaShownGap = OMA_OFFSTAGE_GAP
         omaX = OMA_SIDE_OFFSET
@@ -275,6 +320,9 @@ class GameState(private val random: Random = Random.Default) {
         checkCollisions()
 
         if (invincible > 0f) invincible -= dt
+        if (magnetTime > 0f) magnetTime -= dt
+        if (superJumpTime > 0f) superJumpTime -= dt
+        if (rainTime > 0f) rainCookies(dt)
         if (shake > 0f) shake -= dt
         if (dangerTime > 0f) {
             dangerTime -= dt
@@ -282,6 +330,15 @@ class GameState(private val random: Random = Random.Default) {
         }
         updateOma(dt)
         updateShouts(dt)
+    }
+
+    private fun rainCookies(dt: Float) {
+        rainTime -= dt
+        untilRainDrop -= dt
+        if (untilRainDrop > 0f) return
+        untilRainDrop = RAIN_INTERVAL
+        val z = 12f + random.nextFloat() * 30f
+        cookies.add(Cookie(laneX(randomLane()), z, RAIN_HEIGHT, fallSpeed = RAIN_FALL_SPEED))
     }
 
     /** The kid stumbles to a halt, oma lunges and bonks; then the run is over. */
@@ -316,7 +373,7 @@ class GameState(private val random: Random = Random.Default) {
         if (jumpBuffer > 0f) jumpBuffer -= dt
         if (rollTime > 0f) rollTime -= dt
         if (height <= 0f && jumpBuffer > 0f) {
-            speedY = JUMP_SPEED
+            speedY = if (superJumpTime > 0f) SUPER_JUMP_SPEED else JUMP_SPEED
             jumpBuffer = 0f
             rollTime = 0f
         }
@@ -335,7 +392,23 @@ class GameState(private val random: Random = Random.Default) {
             obstacle.z -= dz
             if (obstacle.hitAge >= 0f) obstacle.hitAge += dt
         }
-        for (cookie in cookies) cookie.z -= dz
+        val pull = min(dt * MAGNET_PULL, 1f)
+        for (cookie in cookies) {
+            cookie.z -= dz
+            if (cookie.fallSpeed > 0f) {
+                cookie.y -= cookie.fallSpeed * dt
+                if (cookie.y <= COOKIE_Y) {
+                    cookie.y = COOKIE_Y
+                    cookie.fallSpeed = 0f
+                }
+            }
+            if (magnetTime > 0f && cookie.z < MAGNET_RANGE) {
+                // Cookies fly to the kid.
+                cookie.x += (x - cookie.x) * pull
+                cookie.y += (height + 0.9f - cookie.y) * pull
+                cookie.z -= cookie.z * pull
+            }
+        }
         obstacles.removeAll { it.z + it.kind.length < DESPAWN_Z }
         cookies.removeAll { it.z < DESPAWN_Z }
     }
@@ -376,7 +449,7 @@ class GameState(private val random: Random = Random.Default) {
     }
 
     private fun cookieLine(lane: Int, z: Float, count: Int, y: Float = COOKIE_Y): Float {
-        for (i in 0 until count) cookies.add(Cookie(lane, z + i * COOKIE_SPACING, y))
+        for (i in 0 until count) cookies.add(Cookie(laneX(lane), z + i * COOKIE_SPACING, y))
         return (count - 1) * COOKIE_SPACING
     }
 
@@ -387,7 +460,7 @@ class GameState(private val random: Random = Random.Default) {
         for (i in -2..2) {
             val offset = i * 1.5f
             val bump = 1f - (offset / 3.6f) * (offset / 3.6f)
-            cookies.add(Cookie(lane, fenceZ + offset, 1f + 0.9f * bump))
+            cookies.add(Cookie(laneX(lane), fenceZ + offset, 1f + 0.9f * bump))
         }
         return 8f
     }
@@ -449,13 +522,13 @@ class GameState(private val random: Random = Random.Default) {
 
         for (i in cookies.indices.reversed()) {
             val cookie = cookies[i]
-            if (abs(laneX(cookie.lane) - x) < 0.75f &&
+            if (abs(cookie.x - x) < 0.75f &&
                 abs(cookie.z) < 0.7f &&
                 cookie.y > height - 0.35f &&
                 cookie.y < top + 0.35f
             ) {
                 cookies.removeAt(i)
-                cookieCount++
+                cookieCount += if (doubleCookies) 2 else 1
                 record = max(record, cookieCount)
                 cookieAge = 0f
             }
@@ -465,6 +538,13 @@ class GameState(private val random: Random = Random.Default) {
     private fun hitObstacle(obstacle: Obstacle) {
         obstacle.hitAge = 0f
         obstacle.hitSide = if (x > laneX(obstacle.lane)) -1f else 1f
+        if (hasShield) {
+            hasShield = false
+            invincible = HIT_INVINCIBLE_TIME
+            shake = 0.2f
+            showMessage("SCHILD!")
+            return
+        }
         showMessage("AU!")
         if (dangerTime > 0f) {
             // Second crash within the danger time: oma has you.
@@ -475,7 +555,7 @@ class GameState(private val random: Random = Random.Default) {
             shake = 0.3f
             return
         }
-        dangerTime = DANGER_TIME
+        dangerTime = if (omaSleepy) SLEEPY_DANGER_TIME else DANGER_TIME
         invincible = HIT_INVINCIBLE_TIME
         shake = 0.25f
         omaGap = OMA_CLOSE_GAP

@@ -27,7 +27,7 @@ class GameView(context: Context, private val game: GameState, hud: Hud, outfit: 
         setRenderer(GameRenderer(game, hud, outfit))
     }
 
-    fun startRun() = queueEvent { game.start() }
+    fun startRun(boosts: Set<Boost>) = queueEvent { game.start(boosts) }
 
     fun showTitle() = queueEvent { game.toTitle() }
 

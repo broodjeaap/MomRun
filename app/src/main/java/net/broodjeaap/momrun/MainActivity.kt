@@ -9,6 +9,7 @@ import androidx.core.content.edit
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import net.broodjeaap.momrun.game.Bakery
 import net.broodjeaap.momrun.game.GameScreen
 import net.broodjeaap.momrun.game.GameState
 import net.broodjeaap.momrun.game.GameView
@@ -22,6 +23,7 @@ class MainActivity : ComponentActivity() {
     private val game = GameState()
     private val hud = Hud()
     private lateinit var wardrobe: Wardrobe
+    private lateinit var bakery: Bakery
     private lateinit var gameView: GameView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -31,6 +33,7 @@ class MainActivity : ComponentActivity() {
         game.record = prefs.getInt(KEY_RECORD, 0)
         hud.record = game.record
         wardrobe = Wardrobe(prefs)
+        bakery = Bakery(prefs)
         gameView = GameView(this, game, hud) { wardrobe.outfit }
         enableEdgeToEdge()
         WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -40,7 +43,7 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
             MomRunTheme {
-                GameScreen(gameView, hud, wardrobe)
+                GameScreen(gameView, hud, wardrobe, bakery)
             }
         }
     }
@@ -48,11 +51,15 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         gameView.onResume()
+        // Oma kept baking while the app was closed.
+        bakery.resume()
     }
 
     override fun onPause() {
         super.onPause()
         gameView.pauseGame()
+        bakery.tick()
+        bakery.save()
         getPreferences(MODE_PRIVATE).edit { putInt(KEY_RECORD, hud.record) }
     }
 }

@@ -13,6 +13,12 @@ class Hud {
     @Volatile var meters = 0
     @Volatile var cookieAge = 99f
     @Volatile var dangerTime = 0f
+    @Volatile var magnetTime = 0f
+    @Volatile var hasShield = false
+    @Volatile var superJumpTime = 0f
+    @Volatile var rainTime = 0f
+    @Volatile var doubleCookies = false
+    @Volatile var omaSleepy = false
 
     @Volatile var message: String? = null
     @Volatile var messageAge = 0f

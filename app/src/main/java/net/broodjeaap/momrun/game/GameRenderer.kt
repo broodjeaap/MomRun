@@ -49,6 +49,11 @@ private const val MOUTH = 0xB71C1C
 private const val STAR = 0xFFEB3B
 private const val HAT_BAND = 0x3E2723
 private const val GEM = 0xD50000
+private const val SHIELD_BLUE = 0x81D4FA
+private const val MAGNET_RED = 0xE53935
+private const val MAGNET_TIP = 0xCFD8DC
+private const val SPRING_SHOE = 0x76FF03
+private const val NIGHTCAP = 0x3949AB
 private const val COOKIE = 0xC68642
 private const val CHOCOLATE = 0x4E2A14
 
@@ -249,6 +254,12 @@ class GameRenderer(
         hud.meters = game.distance.toInt()
         hud.cookieAge = game.cookieAge
         hud.dangerTime = game.dangerTime
+        hud.magnetTime = game.magnetTime
+        hud.hasShield = game.hasShield
+        hud.superJumpTime = game.superJumpTime
+        hud.rainTime = game.rainTime
+        hud.doubleCookies = game.doubleCookies
+        hud.omaSleepy = game.omaSleepy
         hud.messageAge = game.messageAge
         hud.message = game.message
         if (project(game.x, game.height + 2.2f, 0f)) {
@@ -338,7 +349,7 @@ class GameRenderer(
     private fun drawCookies() {
         for (cookie in game.cookies) {
             reset()
-            move(laneX(cookie.lane), cookie.y + sin(game.time * 4f + cookie.z) * 0.08f, -cookie.z)
+            move(cookie.x, cookie.y + sin(game.time * 4f + cookie.z) * 0.08f, -cookie.z)
             turn(game.time * 180f + cookie.z * 15f, 0f, 1f, 0f)
             turn(90f, 1f, 0f, 0f)
             drawCookie(0.32f)
@@ -467,6 +478,32 @@ class GameRenderer(
             val running = if (game.moving) sin(game.runPhase) * 40f else 0f
             drawKidBody(outfit, legAngle = running, armAngle = running * 0.9f, tucked = false)
         }
+        drawPowerUps()
+    }
+
+    /** A ring of bubbles while the shield is up, a magnet over the kid's head while it works. */
+    private fun drawPowerUps() {
+        if (game.phase != Phase.RUNNING) return
+        reset()
+        move(game.x, game.height, 0f)
+        if (game.hasShield) {
+            for (i in 0..7) {
+                val angle = game.time * 3f + i * 0.785f
+                val y = 0.9f + sin(game.time * 2f + i) * 0.1f
+                drawAt(sphere, SHIELD_BLUE, cos(angle) * 0.65f, y, sin(angle) * 0.65f, 0.08f, 0.08f, 0.08f)
+            }
+        }
+        // The magnet blinks when it is about to run out.
+        if (game.magnetTime > 3f || (game.magnetTime > 0f && (game.time * 6f).toInt() % 2 == 0)) {
+            push()
+            move(0f, 2.15f + sin(game.time * 4f) * 0.06f, 0f)
+            for (side in SIDES) {
+                drawAt(box, MAGNET_RED, side * 0.13f, 0.05f, 0f, 0.09f, 0.26f, 0.09f)
+                drawAt(box, MAGNET_TIP, side * 0.13f, -0.12f, 0f, 0.095f, 0.08f, 0.095f)
+            }
+            drawAt(box, MAGNET_RED, 0f, 0.18f, 0f, 0.35f, 0.09f, 0.09f)
+            pop()
+        }
     }
 
     private fun drawKidBody(outfit: Outfit, legAngle: Float, armAngle: Float, tucked: Boolean) {
@@ -476,7 +513,8 @@ class GameRenderer(
             move(side * 0.12f, 0.78f, 0f)
             turn(if (tucked) legAngle else side * legAngle, 1f, 0f, 0f)
             draw(limb, outfit.pants.color, 0.09f, 0.72f, 0.09f)
-            drawAt(box, SHOE, 0f, -0.74f, -0.06f, 0.15f, 0.1f, 0.26f)
+            // Springy shoes glow green while they work.
+            drawAt(box, if (game.superJumpTime > 0f) SPRING_SHOE else SHOE, 0f, -0.74f, -0.06f, 0.15f, 0.1f, 0.26f)
             pop()
         }
         drawAt(box, shirt, 0f, 1f, 0f, 0.46f, 0.5f, 0.28f)
@@ -586,6 +624,15 @@ class GameRenderer(
         drawAt(sphere, SKIN, 0f, 1.5f, 0f, 0.19f, 0.2f, 0.19f)
         drawAt(sphere, OMA_HAIR, 0f, 1.55f, 0.03f, 0.2f, 0.17f, 0.19f)
         drawAt(sphere, OMA_HAIR, 0f, 1.64f, 0.15f, 0.1f, 0.1f, 0.1f)
+        if (game.omaSleepy) {
+            // Nightcap, flopping backwards, with a pompom.
+            push()
+            move(0f, 1.62f, 0.02f)
+            turn(35f, 1f, 0f, 0f)
+            draw(cone, NIGHTCAP, 0.21f, 0.5f, 0.21f)
+            drawAt(sphere, LINE, 0f, 0.5f, 0f, 0.07f, 0.07f, 0.07f)
+            pop()
+        }
 
         push()
         move(-0.24f, 1.27f, 0f)

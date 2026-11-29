@@ -4,11 +4,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -28,11 +30,13 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -42,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -62,14 +68,17 @@ private val COOKIE_BROWN = Color(0xFFC68642)
 private val CHOCOLATE_BROWN = Color(0xFF4E2A14)
 private val WORN_GREEN = Color(0xFF2E7D32)
 private val HINT_BLUE = Color(0xFFB3E5FC)
+private val SHIELD_BLUE = Color(0xFF81D4FA)
 
 /** The 3D game with the shop, the score, oma's shouts and the game over screen drawn on top. */
 @Composable
-fun GameScreen(view: GameView, hud: Hud, wardrobe: Wardrobe, modifier: Modifier = Modifier) {
+fun GameScreen(view: GameView, hud: Hud, wardrobe: Wardrobe, bakery: Bakery, modifier: Modifier = Modifier) {
     val ui = remember { HudUi() }
+    var showBakery by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(hud) {
         while (true) withFrameNanos {
             ui.sync(hud)
+            bakery.tick()
             // Cookies of a finished run go into the piggy bank, once.
             if (ui.phase == Phase.GAME_OVER && ui.runId != ui.bankedRun) {
                 wardrobe.addCookies(ui.cookies)
@@ -77,10 +86,16 @@ fun GameScreen(view: GameView, hud: Hud, wardrobe: Wardrobe, modifier: Modifier 
             }
         }
     }
+    // Power-ups bought in the bakery go along automatically.
+    val play = { view.startRun(Boost.entries.filterTo(HashSet()) { bakery.use(it) }) }
     Box(modifier.fillMaxSize()) {
         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
         when (ui.phase) {
-            Phase.TITLE -> TitleScreen(wardrobe, ui.record, onPlay = view::startRun)
+            Phase.TITLE -> if (showBakery) {
+                BakeryScreen(bakery, onBack = { showBakery = false })
+            } else {
+                TitleScreen(wardrobe, bakery, ui.record, onPlay = play, onBakery = { showBakery = true })
+            }
             Phase.RUNNING, Phase.CAUGHT -> RunHud(ui)
             Phase.PAUSED -> {
                 RunHud(ui)
@@ -90,7 +105,23 @@ fun GameScreen(view: GameView, hud: Hud, wardrobe: Wardrobe, modifier: Modifier 
                     Text("Tik om verder te rennen!", style = outlined(26.sp))
                 }
             }
-            Phase.GAME_OVER -> GameOverScreen(ui, wardrobe.bank, onAgain = view::startRun, onShop = view::showTitle)
+            Phase.GAME_OVER -> GameOverScreen(ui, wardrobe.bank, onAgain = play, onShop = view::showTitle)
+        }
+        if (ui.phase == Phase.TITLE && bakery.offlineGain > 0) {
+            // Swallows taps, so nothing behind it gets bought by accident.
+            Overlay(Modifier.pointerInput(Unit) { detectTapGestures { } }) {
+                Text("Welkom terug!", style = outlined(40.sp, YELLOW))
+                Spacer(Modifier.height(16.dp))
+                Text("Terwijl je weg was heeft oma", style = outlined(22.sp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    BakeryCookieIcon(36.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("${bakery.offlineGain}", style = outlined(40.sp, YELLOW))
+                }
+                Text("bakkerij-koekjes gebakken!", style = outlined(22.sp))
+                Spacer(Modifier.height(28.dp))
+                BigButton("Lekker!", primary = true) { bakery.offlineGain = 0 }
+            }
         }
     }
 }
@@ -106,6 +137,12 @@ private class HudUi {
     var meters by mutableIntStateOf(0)
     var cookieAge by mutableFloatStateOf(99f)
     var dangerSeconds by mutableIntStateOf(0)
+    var magnetSeconds by mutableIntStateOf(0)
+    var hasShield by mutableStateOf(false)
+    var superJumpSeconds by mutableIntStateOf(0)
+    var rainSeconds by mutableIntStateOf(0)
+    var doubleCookies by mutableStateOf(false)
+    var omaSleepy by mutableStateOf(false)
     var message by mutableStateOf<String?>(null)
     var messageAge by mutableFloatStateOf(0f)
     var messageX by mutableFloatStateOf(0f)
@@ -123,6 +160,12 @@ private class HudUi {
         meters = hud.meters
         cookieAge = hud.cookieAge
         dangerSeconds = ceil(hud.dangerTime).toInt()
+        magnetSeconds = ceil(hud.magnetTime).toInt()
+        hasShield = hud.hasShield
+        superJumpSeconds = ceil(hud.superJumpTime).toInt()
+        rainSeconds = ceil(hud.rainTime).toInt()
+        doubleCookies = hud.doubleCookies
+        omaSleepy = hud.omaSleepy
         message = hud.message
         messageAge = hud.messageAge
         messageX = hud.messageX
@@ -136,7 +179,8 @@ private class HudUi {
 // region Start screen and shop
 
 @Composable
-private fun TitleScreen(wardrobe: Wardrobe, record: Int, onPlay: () -> Unit) {
+private fun TitleScreen(wardrobe: Wardrobe, bakery: Bakery, record: Int, onPlay: () -> Unit, onBakery: () -> Unit) {
+    val baked by remember { derivedStateOf { floor(bakery.cookies).toLong() } }
     var category by remember { mutableStateOf(Category.SHIRT) }
     var notice by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(notice) {
@@ -154,11 +198,16 @@ private fun TitleScreen(wardrobe: Wardrobe, record: Int, onPlay: () -> Unit) {
     ) {
         Text("MOM RUN 3D", style = outlined(48.sp, YELLOW))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CookieIcon(32.dp)
+            CookieIcon(30.dp)
             Spacer(Modifier.width(8.dp))
-            Text("${wardrobe.bank} koekjes", style = outlined(26.sp))
+            Text("${wardrobe.bank} renkoekjes", style = outlined(24.sp))
         }
-        Text("Record: $record koekjes in één keer", style = outlined(16.sp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BakeryCookieIcon(24.dp)
+            Spacer(Modifier.width(8.dp))
+            Text("$baked bakkerij-koekjes", style = outlined(18.sp))
+        }
+        Text("Record: $record koekjes in één keer", style = outlined(14.sp))
         Spacer(Modifier.height(12.dp))
         Column(
             Modifier
@@ -166,7 +215,7 @@ private fun TitleScreen(wardrobe: Wardrobe, record: Int, onPlay: () -> Unit) {
                 .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
                 .padding(12.dp),
         ) {
-            Text("Kledingwinkel", style = outlined(22.sp, YELLOW), modifier = Modifier.fillMaxWidth())
+            Text("Kledingwinkel · betaal met renkoekjes", style = outlined(20.sp, YELLOW), modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (option in Category.entries) {
@@ -203,7 +252,7 @@ private fun TitleScreen(wardrobe: Wardrobe, record: Int, onPlay: () -> Unit) {
                     ) {
                         val bought = !wardrobe.owns(item)
                         notice = when {
-                            !wardrobe.choose(item) -> "Je hebt nog niet genoeg koekjes!"
+                            !wardrobe.choose(item) -> "Je hebt nog niet genoeg renkoekjes!"
                             bought -> "Gekocht: ${item.label}!"
                             else -> null
                         }
@@ -217,7 +266,18 @@ private fun TitleScreen(wardrobe: Wardrobe, record: Int, onPlay: () -> Unit) {
         }
         // The kid stands here in 3D, wearing the outfit.
         Spacer(Modifier.weight(1f))
-        BigButton("SPELEN!", primary = true, onClick = onPlay)
+        val boosts = Boost.entries.filter { bakery.count(it) > 0 }
+        if (boosts.isNotEmpty()) {
+            Text(
+                "Je neemt mee: " + boosts.joinToString("  ") { it.icon },
+                style = outlined(18.sp),
+            )
+            Spacer(Modifier.height(6.dp))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BigButton("🧁 Bakkerij", primary = false, modifier = Modifier.weight(0.42f), onClick = onBakery)
+            BigButton("SPELEN!", primary = true, modifier = Modifier.weight(0.58f), onClick = onPlay)
+        }
         Spacer(Modifier.height(8.dp))
         Text("Veeg opzij: andere baan · omhoog: springen · omlaag: duiken", style = outlined(14.sp, HINT_BLUE))
     }
@@ -292,6 +352,15 @@ private fun RunHud(ui: HudUi) {
                 Text("${ui.meters} m", style = outlined(20.sp))
             }
         }
+        val powers = buildList {
+            if (ui.magnetSeconds > 0) add("🧲 ${ui.magnetSeconds}")
+            if (ui.hasShield) add("🛡️")
+            if (ui.superJumpSeconds > 0) add("👟 ${ui.superJumpSeconds}")
+            if (ui.rainSeconds > 0) add("🌧️ ${ui.rainSeconds}")
+            if (ui.doubleCookies) add("✨×2")
+            if (ui.omaSleepy) add("😴")
+        }
+        if (powers.isNotEmpty()) Text(powers.joinToString("   "), style = outlined(22.sp))
         if (ui.dangerSeconds > 0 && ui.phase == Phase.RUNNING) {
             Spacer(Modifier.height(8.dp))
             Text(
@@ -309,7 +378,10 @@ private fun RunHud(ui: HudUi) {
 private fun Message(text: String, ui: HudUi) {
     Text(
         text,
-        style = outlined(if (text.startsWith("BONK")) 56.sp else 48.sp, OUCH),
+        style = outlined(
+            if (text.startsWith("BONK")) 56.sp else 48.sp,
+            if (text.startsWith("SCHILD")) SHIELD_BLUE else OUCH,
+        ),
         modifier = Modifier
             .anchoredAt({ ui.messageX }, { ui.messageY })
             .graphicsLayer {
@@ -351,7 +423,7 @@ private fun GameOverScreen(ui: HudUi, bank: Int, onAgain: () -> Unit, onShop: ()
         Text("koekjes verdiend", style = outlined(20.sp))
         Spacer(Modifier.height(8.dp))
         Text("${ui.meters} m gerend", style = outlined(20.sp))
-        Text("Je hebt nu $bank koekjes", style = outlined(20.sp))
+        Text("Je hebt nu $bank renkoekjes", style = outlined(20.sp))
         Spacer(Modifier.height(32.dp))
         BigButton("Opnieuw!", primary = true, onClick = onAgain)
         Spacer(Modifier.height(12.dp))
@@ -360,16 +432,15 @@ private fun GameOverScreen(ui: HudUi, bank: Int, onAgain: () -> Unit, onShop: ()
 }
 
 @Composable
-private fun BigButton(text: String, primary: Boolean, onClick: () -> Unit) {
+private fun BigButton(text: String, primary: Boolean, modifier: Modifier = Modifier.fillMaxWidth(0.75f), onClick: () -> Unit) {
     Button(
         onClick = onClick,
         colors = ButtonDefaults.buttonColors(containerColor = if (primary) YELLOW else Color.White),
         shape = RoundedCornerShape(28.dp),
-        modifier = Modifier
-            .fillMaxWidth(0.75f)
-            .height(64.dp),
+        modifier = modifier.height(64.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp),
     ) {
-        Text(text, style = plain(26.sp, CHOCOLATE_BROWN))
+        Text(text, style = plain(24.sp, CHOCOLATE_BROWN), maxLines = 1)
     }
 }
 
@@ -385,9 +456,9 @@ private fun CookieIcon(size: Dp) {
 private val CHIPS = listOf(-0.35f to -0.3f, 0.3f to -0.1f, -0.1f to 0.4f, 0.4f to 0.4f)
 
 @Composable
-private fun Overlay(content: @Composable ColumnScope.() -> Unit) {
+private fun Overlay(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier
+        modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.5f))
             .padding(24.dp),
