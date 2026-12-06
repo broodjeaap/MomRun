@@ -29,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -89,13 +90,19 @@ fun GameScreen(view: GameView, hud: Hud, wardrobe: Wardrobe, bakery: Bakery, her
             }
         }
     }
+    // The bakery and the heroes have their own 3D view; the street behind them need not be drawn.
+    val covered = ui.phase == Phase.TITLE && (showBakery || showHeroes)
+    DisposableEffect(covered) {
+        if (covered) view.onPause() else view.onResume()
+        onDispose { }
+    }
     // Power-ups bought in the bakery go along automatically.
     val play = { view.startRun(Boost.entries.filterTo(HashSet()) { bakery.use(it) }) }
     Box(modifier.fillMaxSize()) {
         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
         when (ui.phase) {
             Phase.TITLE -> when {
-                showHeroes -> HeroesScreen(heroes, bakery, onBack = { showHeroes = false })
+                showHeroes -> HeroesScreen(heroes, bakery, wardrobe, onBack = { showHeroes = false })
                 showBakery -> BakeryScreen(bakery, wardrobe, onBack = { showBakery = false })
                 else -> TitleScreen(
                     wardrobe,

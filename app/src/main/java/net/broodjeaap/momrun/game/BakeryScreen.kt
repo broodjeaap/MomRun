@@ -8,7 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,31 +43,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
@@ -99,27 +94,7 @@ private val RAINBOW = listOf(
 private val SPRINKLE_SPOTS = listOf(
     -0.3f to -0.25f, 0.2f to -0.35f, 0.35f to 0.05f, -0.05f to 0.3f, -0.35f to 0.15f, 0.1f to -0.05f, 0.25f to 0.3f,
 )
-private val WALL = Color(0xFFFFE0B2)
-private val FLOOR_WOOD = Color(0xFFD7A86E)
-private val FLOOR_LINE = Color(0xFFC08F55)
-private val BRICK = Color(0xFFC0533A)
-private val ROOF = Color(0xFF6D3B2A)
-private val DOOR = Color(0xFF3E2723)
-private val WINDOW_GLOW = Color(0xFFFFF59D)
-private val SMOKE = Color(0xFFEEEEEE)
-private val BELT_DARK = Color(0xFF455A64)
-private val ROLLER = Color(0xFF90A4AE)
-private val PIPE_GREY = Color(0xFF78909C)
-private val PIPE_DARK = Color(0xFF37474F)
-private val MONSTER_BLUE = Color(0xFF1E88E5)
-private val MONSTER_FUR = Color(0xFF1565C0)
 private val FIRE_ORANGE = Color(0xFFFF7043)
-private val FIRE_FUR = Color(0xFFE64A19)
-private val SICK_GREEN = Color(0xFF9CCC65)
-private val SICK_FUR = Color(0xFF689F38)
-private val MINI_PURPLE = Color(0xFF8E24AA)
-private val MINI_FUR = Color(0xFF6A1B9A)
-private val MOUTH_DARK = Color(0xFF1A1A1A)
 private const val POPUP_NANOS = 900_000_000L
 private const val MONSTER_RADIUS = 0.075f
 private const val MINI_RADIUS = 0.045f
@@ -128,10 +103,17 @@ private const val MINI_SPEED = 0.3f
 private const val FIRE_GROWTH = 1.8f
 /** At most this often a "+N" pops up over a monster, so a feast stays readable. */
 private const val POPUP_INTERVAL = 0.15f
-/** The factory panel is this many times as tall as it is wide. */
-private const val FACTORY_HEIGHT = 0.42f
 
-private class TapPopup(val text: String, val x: Float, val y: Float, val born: Long, val big: Boolean, val color: Color)
+/** A text rising from a spot on the floor ([x], [y]) at [height] above it, in field units. */
+private class TapPopup(
+    val text: String,
+    val x: Float,
+    val y: Float,
+    val height: Float,
+    val born: Long,
+    val big: Boolean,
+    val color: Color,
+)
 
 /** A cookie monster on the eating field, in field coordinates. */
 private class Monster(var x: Float, var y: Float) {
@@ -275,7 +257,9 @@ private fun CookieWorks(bakery: Bakery, wardrobe: Wardrobe) {
     val monster = remember { Monster(0.12f, 0.12f) }
     val minis = remember { listOf(Monster(0.88f, 0.9f), Monster(0.12f, 0.9f), Monster(0.5f, 0.9f), Monster(0.88f, 0.3f)) }
     val feast = remember { Feast() }
-    val textMeasurer = rememberTextMeasurer()
+    val renderer = remember { BakeryRenderer() }
+    // The same camera as the renderer's, to turn touches into floor spots and to place the texts.
+    val camera = remember { Camera() }
     var now by remember { mutableLongStateOf(0L) }
 
     // Eating does not save on every bite; leaving the bakery does.
@@ -287,7 +271,7 @@ private fun CookieWorks(bakery: Bakery, wardrobe: Wardrobe) {
         var last = 0L
 
         fun announce(text: String, eater: Monster, color: Color, frame: Long) {
-            popups.add(TapPopup(text, eater.x, eater.y - 0.14f, frame, big = true, color = color))
+            popups.add(TapPopup(text, eater.x, eater.y, 0.25f, frame, big = true, color = color))
         }
 
         fun feed(eater: Monster, radius: Float, dt: Float, frame: Long) {
@@ -296,7 +280,7 @@ private fun CookieWorks(bakery: Bakery, wardrobe: Wardrobe) {
             eater.fire = max(0f, eater.fire - dt)
             eater.popupTimer -= dt
             if (eater.unshown > 0 && eater.popupTimer <= 0f) {
-                popups.add(TapPopup("+${formatCount(eater.unshown)}", eater.x, eater.y - radius, frame, big = false, color = BROWN_TEXT))
+                popups.add(TapPopup("+${formatCount(eater.unshown)}", eater.x, eater.y, radius * 2f, frame, big = false, color = BROWN_TEXT))
                 eater.unshown = 0
                 eater.popupTimer = POPUP_INTERVAL
             }
@@ -367,6 +351,41 @@ private fun CookieWorks(bakery: Bakery, wardrobe: Wardrobe) {
                 feed(mini, MINI_RADIUS, dt, frame)
             }
             popups.removeAll { frame - it.born > POPUP_NANOS }
+            val shift = if (floor.throwTimer > 0f) 1f - floor.throwTimer * THROWS_PER_SECOND else 1f
+            renderer.publish {
+                val count = floor.cookies.size
+                room(count)
+                cookies = count
+                for (i in 0 until count) {
+                    val cookie = floor.cookies[i]
+                    val o = i * COOKIE_FLOATS
+                    val lift = cookie.lift
+                    cookieData[o] = cookie.shownX()
+                    // shownY lifts a flying cookie up the flat screen; in 3D the lift is a real height.
+                    cookieData[o + 1] = cookie.shownY() + lift
+                    cookieData[o + 2] = lift
+                    cookieData[o + 3] = cookie.flight
+                    cookieData[o + 4] = cookieRadius(cookie)
+                    cookieData[o + 5] = cookie.age
+                    cookieInts[i * 2] = cookie.kind.ordinal
+                    cookieInts[i * 2 + 1] = cookie.hashCode()
+                }
+                for (i in 0 until BELT_LENGTH) belt[i] = floor.belt[i].ordinal
+                beltShift = shift
+                this.pulse = pulse.value
+                rainbow = feast.rainbow > 0f
+                monsters = 1 + bakery.miniMonsters
+                val mood = when {
+                    monster.sick > 0f -> MOOD_SICK
+                    monster.fire > 0f -> MOOD_FIRE
+                    else -> MOOD_HAPPY
+                }
+                put(0, monster, monsterRadius(bakery, monster), mood)
+                for (i in 0 until bakery.miniMonsters) {
+                    val mini = minis[i]
+                    put(i + 1, mini, MINI_RADIUS, if (mini.sick > 0f) MOOD_SICK else MOOD_HAPPY)
+                }
+            }
         }
     }
     LaunchedEffect(bakery) {
@@ -376,107 +395,74 @@ private fun CookieWorks(bakery: Bakery, wardrobe: Wardrobe) {
         }
     }
 
-    // The factory, in its own panel: tap it to send more cookies down the pipe.
-    Canvas(
+    // Factory and floor in one 3D view: tap the factory to send more cookies down the pipe, drag
+    // on the floor and the monster follows the finger.
+    Box(
         Modifier
             .fillMaxWidth()
-            .aspectRatio(1f / FACTORY_HEIGHT)
-            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-            .pointerInput(bakery) {
-                awaitEachGesture {
-                    awaitFirstDown().consume()
-                    bakery.tap()
-                    scope.launch {
-                        pulse.snapTo(1.08f)
-                        pulse.animateTo(1f, spring(dampingRatio = 0.35f))
-                    }
-                }
-            },
+            .aspectRatio(1f / BAKERY_VIEW_HEIGHT),
     ) {
-        val shift = if (floor.throwTimer > 0f) 1f - floor.throwTimer * THROWS_PER_SECOND else 1f
-        drawFactoryPanel(floor.belt, shift, now / 1_000_000_000f, pulse.value)
-        drawText(
-            textMeasurer,
-            "KOEKJESFABRIEK",
-            topLeft = Offset(size.width * 0.42f, size.height * 0.1f),
-            style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = BROWN_TEXT),
-        )
-    }
-    Spacer(Modifier.height(6.dp))
-
-    // The eating field, apart from the factory.
-    BoxWithConstraints(
-        Modifier
-            .fillMaxWidth()
-            .aspectRatio(1f / FIELD_HEIGHT)
-            .clip(RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp))
-            .pointerInput(bakery) {
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    val width = size.width.toFloat()
-                    down.consume()
-                    // The monster follows the finger around the floor.
-                    monster.targetX = (down.position.x / width).coerceIn(0f, 1f)
-                    monster.targetY = (down.position.y / width).coerceIn(0f, FIELD_HEIGHT)
-                    while (true) {
-                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) break
-                        monster.targetX = (change.position.x / width).coerceIn(0f, 1f)
-                        monster.targetY = (change.position.y / width).coerceIn(0f, FIELD_HEIGHT)
-                        change.consume()
+        AndroidView(factory = { SceneView(it, renderer) }, modifier = Modifier.matchParentSize())
+        Box(
+            Modifier
+                .matchParentSize()
+                .onSizeChanged { aimBakeryCamera(camera, it.width, it.height) }
+                .pointerInput(bakery) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        // Behind the floor stand the factory, its belt and the pipe.
+                        if (!camera.ground(down.position.x, down.position.y) || camera.groundZ < 0f) {
+                            bakery.tap()
+                            scope.launch {
+                                pulse.snapTo(1.08f)
+                                pulse.animateTo(1f, spring(dampingRatio = 0.35f))
+                            }
+                            return@awaitEachGesture
+                        }
+                        monster.targetX = camera.groundX.coerceIn(0f, 1f)
+                        monster.targetY = camera.groundZ.coerceIn(0f, FIELD_HEIGHT)
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            if (camera.ground(change.position.x, change.position.y)) {
+                                monster.targetX = camera.groundX.coerceIn(0f, 1f)
+                                monster.targetY = camera.groundZ.coerceIn(0f, FIELD_HEIGHT)
+                            }
+                            change.consume()
+                        }
                     }
-                }
-            },
-    ) {
-        val widthPx = constraints.maxWidth.toFloat()
-        Canvas(Modifier.fillMaxSize()) {
-            val time = now / 1_000_000_000f
-            drawFloor()
-            // Landed cookies first, so flying ones pass over them.
-            for (cookie in floor.cookies) if (cookie.landed) drawFloorCookie(cookie, time)
-            for (cookie in floor.cookies) if (!cookie.landed) drawFloorCookie(cookie, time)
-            drawPipeOutlet()
-            for (i in 0 until bakery.miniMonsters) {
-                val mini = minis[i]
-                drawMonster(mini, MINI_RADIUS, if (mini.sick > 0f) SICK_GREEN else MINI_PURPLE, MINI_FUR, time)
-            }
-            val (body, fur) = when {
-                monster.sick > 0f -> SICK_GREEN to SICK_FUR
-                monster.fire > 0f -> FIRE_ORANGE to FIRE_FUR
-                else -> MONSTER_BLUE to MONSTER_FUR
-            }
-            drawMonster(monster, monsterRadius(bakery, monster), body, fur, time)
-            if (feast.rainbow > 0f) {
-                drawRect(Brush.sweepGradient(RAINBOW + RAINBOW.first()), style = Stroke(width = size.width * 0.025f))
-                drawText(
-                    textMeasurer,
-                    "🌈 ×${bakery.rainbowFactor} nog ${ceil(feast.rainbow).toInt()}",
-                    topLeft = Offset(size.width * 0.04f, size.width * 0.03f),
-                    style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Bold, color = BROWN_TEXT),
+                },
+        ) {
+            Text(
+                "KOEKJESFABRIEK",
+                style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = BROWN_TEXT),
+                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
+            )
+            FloorLabels(bakery, feast) { now }
+            for (popup in popups) {
+                Text(
+                    popup.text,
+                    style = TextStyle(
+                        fontSize = if (popup.big) 26.sp else 22.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = popup.color,
+                        // A light glow keeps the text readable over the wooden floor.
+                        shadow = Shadow(Color.White, blurRadius = 8f),
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset {
+                            camera.project(popup.x, popup.height, popup.y)
+                            val rise = (now - popup.born) / 1_000_000_000f * 90.dp.toPx()
+                            IntOffset(
+                                camera.screenX.roundToInt() - 16.dp.roundToPx(),
+                                (camera.screenY - rise).roundToInt() - 16.dp.roundToPx(),
+                            )
+                        }
+                        .graphicsLayer { alpha = (1f - (now - popup.born).toFloat() / POPUP_NANOS).coerceIn(0f, 1f) },
                 )
             }
-            drawText(
-                textMeasurer,
-                "Op de vloer: ${formatCount(floor.total.toLong())}",
-                topLeft = Offset(size.width * 0.03f, size.width * (FIELD_HEIGHT - 0.07f)),
-                style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Bold, color = BROWN_TEXT),
-            )
-        }
-        for (popup in popups) {
-            Text(
-                popup.text,
-                style = TextStyle(fontSize = if (popup.big) 26.sp else 22.sp, fontWeight = FontWeight.Bold, color = popup.color),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset {
-                        val rise = (now - popup.born) / 1_000_000_000f * 90.dp.toPx()
-                        IntOffset(
-                            (popup.x * widthPx).roundToInt() - 16.dp.roundToPx(),
-                            (popup.y * widthPx - rise).roundToInt() - 16.dp.roundToPx(),
-                        )
-                    }
-                    .graphicsLayer { alpha = (1f - (now - popup.born).toFloat() / POPUP_NANOS).coerceIn(0f, 1f) },
-            )
         }
     }
 }
@@ -720,120 +706,36 @@ private fun DrawScope.drawCookieKind(kind: CookieKind, center: Offset, r: Float,
     }
 }
 
-/** The factory, puffing smoke, with its conveyor belt carrying the next cookies to the pipe. */
-private fun DrawScope.drawFactoryPanel(belt: ArrayDeque<CookieKind>, shift: Float, time: Float, pulse: Float) {
-    val w = size.width
-    val h = size.height
-    drawRect(WALL)
-    for (i in 0..2) {
-        val rise = (time * 0.35f + i / 3f) % 1f
-        drawCircle(
-            SMOKE.copy(alpha = 1f - rise),
-            w * (0.025f + rise * 0.03f),
-            Offset(w * (0.295f + sin(time + i) * 0.01f), h * (0.12f - rise * 0.12f)),
+private fun BakeryFrame.put(index: Int, monster: Monster, radius: Float, mood: Int) {
+    val o = index * MONSTER_FLOATS
+    monsterData[o] = monster.x
+    monsterData[o + 1] = monster.y
+    monsterData[o + 2] = radius
+    monsterData[o + 3] = monster.lookX
+    monsterData[o + 4] = monster.lookY
+    monsterData[o + 5] = monster.chomp
+    moods[index] = mood
+}
+
+/** How much lies on the floor and how long rainbow time lasts; [now] makes them follow every frame. */
+@Composable
+private fun BoxScope.FloorLabels(bakery: Bakery, feast: Feast, now: () -> Long) {
+    now()
+    val style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Bold, color = BROWN_TEXT)
+    val background = Modifier.background(Color.White.copy(alpha = 0.7f), RoundedCornerShape(12.dp)).padding(horizontal = 8.dp, vertical = 2.dp)
+    Text(
+        "Op de vloer: ${formatCount(bakery.floor.total.toLong())}",
+        style = style,
+        modifier = Modifier.align(Alignment.BottomStart).padding(10.dp).then(background),
+    )
+    if (feast.rainbow > 0f) {
+        Text(
+            "🌈 ×${bakery.rainbowFactor} nog ${ceil(feast.rainbow).toInt()}",
+            style = style,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp).then(background),
         )
     }
-    scale(pulse, pivot = Offset(0.2f * w, h)) {
-        drawRect(BRICK, topLeft = Offset(0.27f * w, 0.1f * h), size = Size(0.05f * w, 0.2f * h))
-        val roof = Path().apply {
-            moveTo(0.02f * w, 0.34f * h)
-            lineTo(0.2f * w, 0.14f * h)
-            lineTo(0.38f * w, 0.34f * h)
-            close()
-        }
-        drawPath(roof, ROOF)
-        drawRect(BRICK, topLeft = Offset(0.04f * w, 0.34f * h), size = Size(0.32f * w, 0.66f * h))
-        for (windowX in floatArrayOf(0.08f, 0.24f)) {
-            drawRect(WINDOW_GLOW, topLeft = Offset(windowX * w, 0.44f * h), size = Size(0.08f * w, 0.14f * h))
-        }
-        drawRect(DOOR, topLeft = Offset(0.27f * w, 0.66f * h), size = Size(0.09f * w, 0.34f * h))
-        drawBakeryEmblem(Offset(0.15f * w, 0.78f * h), 0.045f * w)
-    }
-
-    // Conveyor belt from the factory door to the pipe.
-    val beltLeft = 0.36f * w
-    val beltRight = (PIPE_X - 0.04f) * w
-    val beltTop = 0.8f * h
-    val beltHeight = 0.08f * h
-    drawRoundRect(BELT_DARK, Offset(beltLeft, beltTop), Size(beltRight - beltLeft, beltHeight), CornerRadius(beltHeight / 2f))
-    val rollers = 7
-    for (i in 0..rollers) {
-        val center = Offset(beltLeft + (beltRight - beltLeft) * i / rollers, beltTop + beltHeight / 2f)
-        drawCircle(ROLLER, beltHeight * 0.32f, center)
-        val angle = time * 8f + i
-        drawLine(BELT_DARK, center, center + Offset(cos(angle), sin(angle)) * (beltHeight * 0.3f), strokeWidth = w * 0.004f)
-    }
-    val cookieRadius = 0.034f * w
-    val spacing = 0.075f * w
-    for ((i, kind) in belt.withIndex()) {
-        val x = beltRight - (i + 1f - shift) * spacing
-        if (x < beltLeft + cookieRadius) break
-        drawCookieKind(kind, Offset(x, beltTop - cookieRadius * 0.9f), cookieRadius, i * 977, time)
-    }
-
-    // The pipe that takes the cookies down to the eating field.
-    drawRect(PIPE_GREY, topLeft = Offset((PIPE_X - 0.04f) * w, 0.66f * h), size = Size(0.08f * w, 0.34f * h))
-    drawRect(PIPE_DARK, topLeft = Offset((PIPE_X - 0.05f) * w, 0.62f * h), size = Size(0.1f * w, 0.05f * h))
 }
-
-private fun DrawScope.drawBakeryEmblem(center: Offset, radius: Float) {
-    drawCircle(DOUGH, radius, center)
-    drawCircle(ICING, radius * 0.7f, center)
-}
-
-private fun DrawScope.drawFloor() {
-    val s = size.width
-    drawRect(FLOOR_WOOD)
-    var y = 0.1f
-    while (y < FIELD_HEIGHT) {
-        drawLine(FLOOR_LINE, Offset(0f, y * s), Offset(s, y * s), strokeWidth = s * 0.004f)
-        y += 0.1f
-    }
-}
-
-/** Where the pipe from the factory comes out, at the top of the field. */
-private fun DrawScope.drawPipeOutlet() {
-    val s = size.width
-    drawRect(PIPE_GREY, topLeft = Offset((PIPE_X - 0.04f) * s, 0f), size = Size(0.08f * s, 0.03f * s))
-    drawRect(PIPE_DARK, topLeft = Offset((PIPE_X - 0.05f) * s, 0.03f * s), size = Size(0.1f * s, 0.025f * s))
-}
-
-private fun DrawScope.drawFloorCookie(cookie: FloorCookie, time: Float) {
-    val s = size.width
-    val radius = cookieRadius(cookie) * s
-    val center = Offset(cookie.shownX() * s, cookie.shownY() * s)
-    if (!cookie.landed) {
-        drawCircle(Color.Black.copy(alpha = 0.15f), radius * 0.8f, Offset(center.x, center.y + cookie.lift * s))
-    }
-    // The golden cookie blinks when it is about to vanish.
-    if (cookie.kind == CookieKind.GOLDEN && cookie.age > 9f && (time * 8f).toInt() % 2 == 0) return
-    drawCookieKind(cookie.kind, center, radius, cookie.hashCode(), time)
-}
-
-/** A fuzzy monster with googly eyes looking where it goes, chomping while it eats. */
-private fun DrawScope.drawMonster(monster: Monster, radius: Float, body: Color, fur: Color, time: Float) {
-    val s = size.width
-    val center = Offset(monster.x * s, monster.y * s)
-    val r = radius * s
-    for (i in 0 until 16) {
-        val angle = i * 0.3927f + sin(time * 6f + i) * 0.08f
-        drawCircle(fur, r * 0.3f, center + Offset(cos(angle) * r * 0.9f, sin(angle) * r * 0.9f))
-    }
-    drawCircle(body, r, center)
-    val open = if (monster.chomp > 0f) abs(sin(monster.chomp * 30f)) else 0.15f
-    drawOval(
-        MOUTH_DARK,
-        topLeft = Offset(center.x - r * 0.6f, center.y + r * 0.05f),
-        size = Size(r * 1.2f, r * (0.2f + 0.55f * open)),
-    )
-    for (side in SIDES) {
-        val eye = center + Offset(side * r * 0.36f, -r * 0.72f)
-        drawCircle(Color.White, r * 0.3f, eye)
-        drawCircle(Color.Black, r * 0.12f, eye + Offset(monster.lookX * r * 0.13f, monster.lookY * r * 0.13f))
-    }
-}
-
-private val SIDES = floatArrayOf(-1f, 1f)
 
 private fun helperRate(perSecond: Double) = when {
     perSecond < 1.0 -> "1 koekje per ${(1.0 / perSecond).roundToInt()} seconden"

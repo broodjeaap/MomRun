@@ -1,6 +1,5 @@
 package net.broodjeaap.momrun.heroes
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -29,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,27 +36,26 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 import net.broodjeaap.momrun.game.Bakery
 import net.broodjeaap.momrun.game.CookieKind
+import net.broodjeaap.momrun.game.Camera
 import net.broodjeaap.momrun.game.CurrencyIcon
+import net.broodjeaap.momrun.game.Outfit
+import net.broodjeaap.momrun.game.SceneView
+import net.broodjeaap.momrun.game.Wardrobe
 import kotlin.math.min
 
 private val BACKGROUND = Color(0xFF2E3B2C)
@@ -64,25 +63,6 @@ private val PANEL = Color(0xFF3E5139)
 private val CASTLE_STONE = Color(0xFF5D4E3C)
 private val TEXT = Color(0xFFFFF8E1)
 private val GOLD = Color(0xFFFFD54F)
-private val GRASS = Color(0xFF7CB342)
-private val GRASS_LIGHT = Color(0xFF8BC34A)
-private val WATER = Color(0xFF4FC3F7)
-private val WATER_WAVE = Color(0xFFB3E5FC)
-private val TREE = Color(0xFF2E7D32)
-private val TRUNK = Color(0xFF6D4C41)
-private val MOUNTAIN = Color(0xFF8D8D8D)
-private val SNOW = Color(0xFFF5F5F5)
-private val PATH_NEAR = Color(0xFFFFFFFF)
-private val PATH_FAR = Color(0xFFFF9800)
-private val FLAG = Color(0xFF1E88E5)
-private val ENEMY_MARK = Color(0xCCE53935)
-private val FIELD_DARK = Color(0xFF9CCC65)
-private val FIELD_LIGHT = Color(0xFFAED581)
-private val REACH = Color(0xAAFFEE58)
-private val PLAYER_TOKEN = Color(0xFF90CAF9)
-private val OMA_TOKEN = Color(0xFFF8BBD0)
-private val ACTIVE_RING = Color(0xFFFFEB3B)
-private val HIT_RING = Color(0xFFE53935)
 private val BADGE_PLAYER = Color(0xFF1565C0)
 private val BADGE_OMA = Color(0xFFC62828)
 private const val STEP_MILLIS = 150L
@@ -98,7 +78,7 @@ private class Fight(val thing: Thing, val battle: Battle) {
  * up the castle, buy an army with bakery cookies and beat oma's armies in turn-based battles.
  */
 @Composable
-fun HeroesScreen(store: HeroesStore, bakery: Bakery, onBack: () -> Unit) {
+fun HeroesScreen(store: HeroesStore, bakery: Bakery, wardrobe: Wardrobe, onBack: () -> Unit) {
     val campaign = store.campaign
     var inTown by rememberSaveable { mutableStateOf(false) }
     var fight by remember { mutableStateOf<Fight?>(null) }
@@ -133,6 +113,7 @@ fun HeroesScreen(store: HeroesStore, bakery: Bakery, onBack: () -> Unit) {
             else -> MapScreen(
                 campaign,
                 bakery,
+                wardrobe.outfit,
                 onBack = onBack,
                 onTown = { inTown = true },
                 onFight = { thing -> fight = Fight(thing, campaign.startBattle(thing)) },
@@ -148,6 +129,7 @@ fun HeroesScreen(store: HeroesStore, bakery: Bakery, onBack: () -> Unit) {
 private fun MapScreen(
     campaign: Campaign,
     bakery: Bakery,
+    outfit: Outfit,
     onBack: () -> Unit,
     onTown: () -> Unit,
     onFight: (Thing) -> Unit,
@@ -158,7 +140,9 @@ private fun MapScreen(
     var walking by remember(campaign) { mutableStateOf<List<Point>?>(null) }
     var notice by remember(campaign) { mutableStateOf("Tik op de kaart om te kiezen waar je held heen gaat.") }
     val path = target?.let { campaign.path(it) }
-    val measurer = rememberTextMeasurer(cacheSize = 32)
+    val renderer = remember { MapRenderer() }
+    val camera = remember { Camera() }
+    SideEffect { renderer.show(campaign, path, target, outfit) }
 
     LaunchedEffect(walking) {
         val steps = walking ?: return@LaunchedEffect
@@ -222,26 +206,34 @@ private fun MapScreen(
             )
         }
         Spacer(Modifier.height(8.dp))
-        Canvas(
+        Box(
             Modifier
                 .fillMaxWidth()
-                .aspectRatio(MAP_W.toFloat() / MAP_H)
-                .pointerInput(campaign) {
-                    detectTapGestures { offset ->
-                        if (walking != null) return@detectTapGestures
-                        val tile = size.width.toFloat() / MAP_W
-                        val p = Point((offset.x / tile).toInt(), (offset.y / tile).toInt())
-                        val way = campaign.path(p)
-                        if (p == target && way != null) {
-                            walking = way
-                        } else {
-                            target = p
-                            notice = describe(campaign, p, way)
-                        }
-                    }
-                },
+                .aspectRatio(MAP_ASPECT),
         ) {
-            drawMap(campaign, path, target, measurer)
+            AndroidView(factory = { SceneView(it, renderer) }, modifier = Modifier.matchParentSize())
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .onSizeChanged { renderer.aim(camera, it.width, it.height) }
+                    .pointerInput(campaign) {
+                        detectTapGestures { offset ->
+                            if (walking != null) return@detectTapGestures
+                            // A tap on something standing on the map picks its tile, not the one behind it.
+                            val p = camera.tileAt(offset.x, offset.y, MAP_W, MAP_H, MAP_FIGURE_HEIGHT)
+                                ?.takeIf { campaign.map.inside(it) && campaign.thingAt(it) != null }
+                                ?: camera.tileAt(offset.x, offset.y, MAP_W, MAP_H)?.takeIf { campaign.map.inside(it) }
+                                ?: return@detectTapGestures
+                            val way = campaign.path(p)
+                            if (p == target && way != null) {
+                                walking = way
+                            } else {
+                                target = p
+                                notice = describe(campaign, p, way)
+                            }
+                        }
+                    },
+            )
         }
         Spacer(Modifier.height(8.dp))
         Text(notice, style = label(16.sp), modifier = Modifier.fillMaxWidth())
@@ -295,83 +287,6 @@ private fun describe(campaign: Campaign, p: Point, way: List<Point>?): String {
     val fight = thing?.kind == ThingKind.ENEMY || thing?.kind == ThingKind.OMA_CASTLE
     val days = if (way.size > campaign.moves) " (${way.size} stappen, langer dan vandaag)" else " (${way.size} stappen)"
     return "$there Tik nog een keer om ${if (fight) "aan te vallen" else "te gaan"}$days."
-}
-
-private fun DrawScope.drawMap(campaign: Campaign, path: List<Point>?, target: Point?, measurer: TextMeasurer) {
-    val tile = size.width / MAP_W
-    for (y in 0 until MAP_H) for (x in 0 until MAP_W) {
-        val topLeft = Offset(x * tile, y * tile)
-        val center = topLeft + Offset(tile / 2f, tile / 2f)
-        drawRect(if ((x + y) % 2 == 0) GRASS else GRASS_LIGHT, topLeft, Size(tile, tile))
-        when (campaign.map.terrainAt(Point(x, y))) {
-            Terrain.WATER -> {
-                drawRect(WATER, topLeft, Size(tile, tile))
-                drawLine(WATER_WAVE, center + Offset(-tile * 0.25f, 0f), center + Offset(tile * 0.25f, 0f), strokeWidth = tile * 0.06f)
-            }
-            Terrain.TREE -> {
-                drawRect(TRUNK, center + Offset(-tile * 0.05f, tile * 0.1f), Size(tile * 0.1f, tile * 0.3f))
-                drawCircle(TREE, tile * 0.3f, center - Offset(0f, tile * 0.08f))
-            }
-            Terrain.MOUNTAIN -> {
-                val mountain = Path().apply {
-                    moveTo(topLeft.x + tile * 0.08f, topLeft.y + tile * 0.9f)
-                    lineTo(center.x, topLeft.y + tile * 0.12f)
-                    lineTo(topLeft.x + tile * 0.92f, topLeft.y + tile * 0.9f)
-                    close()
-                }
-                drawPath(mountain, MOUNTAIN)
-                val snow = Path().apply {
-                    moveTo(center.x - tile * 0.12f, topLeft.y + tile * 0.32f)
-                    lineTo(center.x, topLeft.y + tile * 0.12f)
-                    lineTo(center.x + tile * 0.12f, topLeft.y + tile * 0.32f)
-                    close()
-                }
-                drawPath(snow, SNOW)
-            }
-            Terrain.GRASS -> Unit
-        }
-    }
-    path?.forEachIndexed { i, p ->
-        val center = Offset((p.x + 0.5f) * tile, (p.y + 0.5f) * tile)
-        drawCircle(if (i < campaign.moves) PATH_NEAR else PATH_FAR, tile * 0.1f, center)
-    }
-    target?.let {
-        if (campaign.map.inside(it)) {
-            drawRect(GOLD, Offset(it.x * tile, it.y * tile), Size(tile, tile), style = Stroke(width = tile * 0.06f))
-        }
-    }
-    emoji(measurer, "🏰", campaign.map.castle, tile, 0.8f)
-    for (thing in campaign.map.things) {
-        if (thing.id in campaign.cleared) continue
-        when (thing.kind) {
-            ThingKind.TREASURE -> emoji(measurer, "🍪", thing.at, tile, 0.6f)
-            ThingKind.CHEST -> emoji(measurer, "🎁", thing.at, tile, 0.6f)
-            ThingKind.MINE -> {
-                emoji(measurer, "🏠", thing.at, tile, 0.65f)
-                if (thing.id in campaign.owned) {
-                    drawRect(FLAG, Offset((thing.at.x + 0.62f) * tile, (thing.at.y + 0.05f) * tile), Size(tile * 0.25f, tile * 0.16f))
-                }
-            }
-            ThingKind.ENEMY -> {
-                // A red ring says: this is one of oma's armies.
-                val center = Offset((thing.at.x + 0.5f) * tile, (thing.at.y + 0.5f) * tile)
-                drawCircle(ENEMY_MARK, tile * 0.44f, center, style = Stroke(width = tile * 0.07f))
-                emoji(measurer, thing.army.maxBy { it.type.health }.type.icon, thing.at, tile, 0.6f)
-            }
-            ThingKind.OMA_CASTLE -> {
-                emoji(measurer, "🏚️", thing.at, tile, 0.8f)
-                emoji(measurer, "👑", thing.at, tile, 0.35f, lift = 0.38f)
-            }
-        }
-    }
-    emoji(measurer, "🏇", campaign.hero, tile, 0.75f)
-}
-
-/** Draws an emoji in the middle of a tile, [scale] times the tile size, raised by [lift] tiles. */
-private fun DrawScope.emoji(measurer: TextMeasurer, text: String, at: Point, tile: Float, scale: Float, lift: Float = 0f) {
-    val layout = measurer.measure(text, TextStyle(fontSize = (tile * scale).toSp()))
-    val center = Offset((at.x + 0.5f) * tile, (at.y + 0.5f - lift) * tile)
-    drawText(layout, topLeft = center - Offset(layout.size.width / 2f, layout.size.height / 2f))
 }
 
 // endregion
@@ -492,7 +407,9 @@ private fun BattleScreen(fight: Fight, onContinue: () -> Unit) {
     val battle = fight.battle
     val version = battle.version
     var auto by remember(fight) { mutableStateOf(false) }
-    val measurer = rememberTextMeasurer(cacheSize = 32)
+    val renderer = remember(fight) { BattleRenderer() }
+    val camera = remember { Camera() }
+    var viewSize by remember { mutableStateOf(IntSize.Zero) }
 
     // Oma's soldiers, and the player's on automatic, take their turns with a short pause.
     LaunchedEffect(version, auto) {
@@ -505,6 +422,7 @@ private fun BattleScreen(fight: Fight, onContinue: () -> Unit) {
 
     val active = battle.active
     val playerTurn = active?.side == Side.PLAYER && !auto
+    SideEffect { renderer.show(battle, playerTurn) }
     Column(
         Modifier
             .fillMaxSize()
@@ -514,25 +432,61 @@ private fun BattleScreen(fight: Fight, onContinue: () -> Unit) {
     ) {
         Text("⚔️ Gevecht · ronde ${battle.round}", style = label(26.sp, GOLD))
         Spacer(Modifier.height(8.dp))
-        Canvas(
+        Box(
             Modifier
                 .fillMaxWidth()
-                .aspectRatio(BATTLE_W.toFloat() / BATTLE_H)
-                .pointerInput(fight, auto) {
-                    detectTapGestures { offset ->
-                        if (battle.active?.side != Side.PLAYER || auto) return@detectTapGestures
-                        val tile = size.width.toFloat() / BATTLE_W
-                        val p = Point((offset.x / tile).toInt(), (offset.y / tile).toInt())
-                        val there = battle.fighterAt(p)
-                        if (there != null) {
-                            if (there.side == Side.OMA) battle.playerAttack(there)
-                        } else {
-                            battle.playerMove(p)
-                        }
-                    }
-                },
+                .aspectRatio(BATTLE_ASPECT),
         ) {
-            if (version >= 0) drawBattle(battle, playerTurn, measurer)
+            AndroidView(factory = { SceneView(it, renderer) }, modifier = Modifier.matchParentSize())
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .onSizeChanged {
+                        renderer.aim(camera, it.width, it.height)
+                        viewSize = it
+                    }
+                    .pointerInput(fight, auto) {
+                        detectTapGestures { offset ->
+                            if (battle.active?.side != Side.PLAYER || auto) return@detectTapGestures
+                            // A tap on a soldier picks its tile, not the one behind it.
+                            val p = camera.tileAt(offset.x, offset.y, BATTLE_W, BATTLE_H, BATTLE_FIGURE_HEIGHT)
+                                ?.takeIf { battle.fighterAt(it) != null }
+                                ?: camera.tileAt(offset.x, offset.y, BATTLE_W, BATTLE_H)
+                                ?: return@detectTapGestures
+                            val there = battle.fighterAt(p)
+                            if (there != null) {
+                                if (there.side == Side.OMA) battle.playerAttack(there)
+                            } else {
+                                battle.playerMove(p)
+                            }
+                        }
+                    },
+            ) {
+                if (viewSize != IntSize.Zero) {
+                    for (fighter in battle.fighters) {
+                        if (!fighter.alive) continue
+                        // How many soldiers are in the stack, at the front right of its tile.
+                        val x = tileCenter(fighter.at.x, BATTLE_W) + 0.3f
+                        val z = tileCenter(fighter.at.y, BATTLE_H) + 0.35f
+                        if (!camera.project(x, 0f, z)) continue
+                        val badgeX = camera.screenX
+                        val badgeY = camera.screenY
+                        Text(
+                            "${fighter.count}",
+                            style = label(13.sp, Color.White),
+                            modifier = Modifier
+                                .layout { measurable, constraints ->
+                                    val badge = measurable.measure(constraints)
+                                    layout(badge.width, badge.height) {
+                                        badge.place((badgeX - badge.width / 2f).toInt(), (badgeY - badge.height / 2f).toInt())
+                                    }
+                                }
+                                .background(if (fighter.side == Side.PLAYER) BADGE_PLAYER else BADGE_OMA, RoundedCornerShape(50))
+                                .padding(horizontal = 6.dp),
+                        )
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(8.dp))
         if (active != null) {
@@ -583,38 +537,6 @@ private fun BattleScreen(fight: Fight, onContinue: () -> Unit) {
             Spacer(Modifier.height(24.dp))
             BigButton("Verder", Modifier.fillMaxWidth(0.6f), onClick = onContinue)
         }
-    }
-}
-
-private fun DrawScope.drawBattle(battle: Battle, playerTurn: Boolean, measurer: TextMeasurer) {
-    val tile = size.width / BATTLE_W
-    for (y in 0 until BATTLE_H) for (x in 0 until BATTLE_W) {
-        drawRect(if ((x + y) % 2 == 0) FIELD_DARK else FIELD_LIGHT, Offset(x * tile, y * tile), Size(tile, tile))
-    }
-    val active = battle.active
-    if (active != null && playerTurn) {
-        for (p in battle.reachable(active).keys) {
-            if (p != active.at) drawRect(REACH, Offset(p.x * tile, p.y * tile), Size(tile, tile))
-        }
-    }
-    for (fighter in battle.fighters) {
-        if (!fighter.alive) continue
-        val center = Offset((fighter.at.x + 0.5f) * tile, (fighter.at.y + 0.5f) * tile)
-        drawCircle(if (fighter.side == Side.PLAYER) PLAYER_TOKEN else OMA_TOKEN, tile * 0.45f, center)
-        if (fighter == active) drawCircle(ACTIVE_RING, tile * 0.46f, center, style = Stroke(width = tile * 0.08f))
-        if (fighter == battle.lastHit) drawCircle(HIT_RING, tile * 0.4f, center, style = Stroke(width = tile * 0.05f))
-        emoji(measurer, fighter.type.icon, fighter.at, tile, 0.5f, lift = 0.05f)
-        // How many soldiers are in the stack.
-        val count = measurer.measure("${fighter.count}", TextStyle(fontSize = (tile * 0.24f).toSp(), color = Color.White, fontWeight = FontWeight.Bold))
-        val badge = Size(count.size.width + tile * 0.12f, count.size.height.toFloat())
-        val badgeTopLeft = Offset((fighter.at.x + 1f) * tile - badge.width - tile * 0.02f, (fighter.at.y + 1f) * tile - badge.height)
-        drawRoundRect(
-            if (fighter.side == Side.PLAYER) BADGE_PLAYER else BADGE_OMA,
-            badgeTopLeft,
-            badge,
-            CornerRadius(badge.height / 2f),
-        )
-        drawText(count, topLeft = badgeTopLeft + Offset(tile * 0.06f, 0f))
     }
 }
 
