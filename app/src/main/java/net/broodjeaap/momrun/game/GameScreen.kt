@@ -61,6 +61,8 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
+import net.broodjeaap.momrun.heroes.HeroesScreen
+import net.broodjeaap.momrun.heroes.HeroesStore
 
 private val YELLOW = Color(0xFFFFD54F)
 private val OUCH = Color(0xFFFF5252)
@@ -72,9 +74,10 @@ private val SHIELD_BLUE = Color(0xFF81D4FA)
 
 /** The 3D game with the shop, the score, oma's shouts and the game over screen drawn on top. */
 @Composable
-fun GameScreen(view: GameView, hud: Hud, wardrobe: Wardrobe, bakery: Bakery, modifier: Modifier = Modifier) {
+fun GameScreen(view: GameView, hud: Hud, wardrobe: Wardrobe, bakery: Bakery, heroes: HeroesStore, modifier: Modifier = Modifier) {
     val ui = remember { HudUi() }
     var showBakery by rememberSaveable { mutableStateOf(false) }
+    var showHeroes by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(hud) {
         while (true) withFrameNanos {
             ui.sync(hud)
@@ -91,10 +94,17 @@ fun GameScreen(view: GameView, hud: Hud, wardrobe: Wardrobe, bakery: Bakery, mod
     Box(modifier.fillMaxSize()) {
         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
         when (ui.phase) {
-            Phase.TITLE -> if (showBakery) {
-                BakeryScreen(bakery, onBack = { showBakery = false })
-            } else {
-                TitleScreen(wardrobe, bakery, ui.record, onPlay = play, onBakery = { showBakery = true })
+            Phase.TITLE -> when {
+                showHeroes -> HeroesScreen(heroes, bakery, onBack = { showHeroes = false })
+                showBakery -> BakeryScreen(bakery, wardrobe, onBack = { showBakery = false })
+                else -> TitleScreen(
+                    wardrobe,
+                    bakery,
+                    ui.record,
+                    onPlay = play,
+                    onBakery = { showBakery = true },
+                    onHeroes = { showHeroes = true },
+                )
             }
             Phase.RUNNING, Phase.CAUGHT -> RunHud(ui)
             Phase.PAUSED -> {
@@ -112,15 +122,20 @@ fun GameScreen(view: GameView, hud: Hud, wardrobe: Wardrobe, bakery: Bakery, mod
             Overlay(Modifier.pointerInput(Unit) { detectTapGestures { } }) {
                 Text("Welkom terug!", style = outlined(40.sp, YELLOW))
                 Spacer(Modifier.height(16.dp))
-                Text("Terwijl je weg was heeft oma", style = outlined(22.sp))
+                Text("Terwijl je weg was heeft de fabriek", style = outlined(22.sp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     BakeryCookieIcon(36.dp)
                     Spacer(Modifier.width(8.dp))
                     Text("${bakery.offlineGain}", style = outlined(40.sp, YELLOW))
                 }
-                Text("bakkerij-koekjes gebakken!", style = outlined(22.sp))
+                Text("koekjes op de hoop gegooid!", style = outlined(22.sp))
+                Text("Eet ze op met het koekiemonster!", style = outlined(18.sp))
                 Spacer(Modifier.height(28.dp))
-                BigButton("Lekker!", primary = true) { bakery.offlineGain = 0 }
+                BigButton("Smullen!", primary = true) {
+                    bakery.offlineGain = 0
+                    showHeroes = false
+                    showBakery = true
+                }
             }
         }
     }
@@ -179,7 +194,14 @@ private class HudUi {
 // region Start screen and shop
 
 @Composable
-private fun TitleScreen(wardrobe: Wardrobe, bakery: Bakery, record: Int, onPlay: () -> Unit, onBakery: () -> Unit) {
+private fun TitleScreen(
+    wardrobe: Wardrobe,
+    bakery: Bakery,
+    record: Int,
+    onPlay: () -> Unit,
+    onBakery: () -> Unit,
+    onHeroes: () -> Unit,
+) {
     val baked by remember { derivedStateOf { floor(bakery.cookies).toLong() } }
     var category by remember { mutableStateOf(Category.SHIRT) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -275,9 +297,11 @@ private fun TitleScreen(wardrobe: Wardrobe, bakery: Bakery, record: Int, onPlay:
             Spacer(Modifier.height(6.dp))
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            BigButton("🧁 Bakkerij", primary = false, modifier = Modifier.weight(0.42f), onClick = onBakery)
-            BigButton("SPELEN!", primary = true, modifier = Modifier.weight(0.58f), onClick = onPlay)
+            BigButton("🧁 Bakkerij", primary = false, modifier = Modifier.weight(1f), onClick = onBakery)
+            BigButton("⚔️ Helden", primary = false, modifier = Modifier.weight(1f), onClick = onHeroes)
         }
+        Spacer(Modifier.height(8.dp))
+        BigButton("SPELEN!", primary = true, modifier = Modifier.fillMaxWidth(), onClick = onPlay)
         Spacer(Modifier.height(8.dp))
         Text("Veeg opzij: andere baan · omhoog: springen · omlaag: duiken", style = outlined(14.sp, HINT_BLUE))
     }

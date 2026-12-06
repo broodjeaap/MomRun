@@ -15,6 +15,7 @@ import net.broodjeaap.momrun.game.GameState
 import net.broodjeaap.momrun.game.GameView
 import net.broodjeaap.momrun.game.Hud
 import net.broodjeaap.momrun.game.Wardrobe
+import net.broodjeaap.momrun.heroes.HeroesStore
 import net.broodjeaap.momrun.ui.theme.MomRunTheme
 
 private const val KEY_RECORD = "record"
@@ -24,6 +25,7 @@ class MainActivity : ComponentActivity() {
     private val hud = Hud()
     private lateinit var wardrobe: Wardrobe
     private lateinit var bakery: Bakery
+    private lateinit var heroes: HeroesStore
     private lateinit var gameView: GameView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -34,6 +36,7 @@ class MainActivity : ComponentActivity() {
         hud.record = game.record
         wardrobe = Wardrobe(prefs)
         bakery = Bakery(prefs)
+        heroes = HeroesStore(prefs)
         gameView = GameView(this, game, hud) { wardrobe.outfit }
         enableEdgeToEdge()
         WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -43,7 +46,7 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
             MomRunTheme {
-                GameScreen(gameView, hud, wardrobe, bakery)
+                GameScreen(gameView, hud, wardrobe, bakery, heroes)
             }
         }
     }
@@ -60,6 +63,7 @@ class MainActivity : ComponentActivity() {
         gameView.pauseGame()
         bakery.tick()
         bakery.save()
+        heroes.save()
         getPreferences(MODE_PRIVATE).edit { putInt(KEY_RECORD, hud.record) }
     }
 }

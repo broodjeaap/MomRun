@@ -5,9 +5,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import java.util.Locale
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToLong
@@ -16,13 +17,14 @@ private const val KEY_COOKIES = "bakery_cookies"
 private const val KEY_LAST_TICK = "bakery_last_tick"
 private const val KEY_HELPER_PREFIX = "helper_"
 private const val KEY_BOOST_PREFIX = "boost_"
-private const val KEY_UPGRADES = "upgrades"
+private const val KEY_LEVEL_PREFIX = "level_"
+private const val KEY_WALLET_PREFIX = "wallet_"
+private const val KEY_FLOOR = "bakery_floor"
 private const val PRICE_GROWTH = 1.15
 /** Oma bakes for at most this long while the app is closed. */
 private const val MAX_OFFLINE_MS = 8L * 60 * 60 * 1000
 /** Shorter breaks than this are not worth a "while you were away" message. */
 private const val OFFLINE_MESSAGE_MS = 60_000L
-private const val GOLDEN_SECONDS = 30.0
 private const val GOLDEN_MINIMUM = 10L
 
 /** Helpers bake bakery cookies on their own; each one bought makes the next one dearer. */
@@ -37,15 +39,62 @@ enum class Helper(val label: String, val icon: String, val basePrice: Long, val 
     RAINBOW("Regenboogfabriek", "🌈", 500_000, 2500.0),
 }
 
-/** One-time improvements for the bakery; [helper] upgrades bake twice as fast for that helper. */
-enum class Upgrade(val label: String, val icon: String, val price: Long, val description: String, val helper: Helper? = null) {
-    STRONG_FINGER("Sterke vinger", "👆", 50, "Elke tik geeft 2× zoveel koekjes"),
-    MILK("Melk voor opa", "🥛", 200, "Opa's bakken 2× zo snel", Helper.OPA),
-    HOT_OVEN("Hetere oven", "🌡️", 1000, "Ovens bakken 2× zo snel", Helper.OVEN),
-    GOLDEN_PIN("Gouden deegroller", "🏆", 2000, "Elke tik geeft nog eens 2× zoveel"),
-    LUCKY("Gelukskoekje", "🍀", 2500, "Het gouden koekje komt 2× zo vaak"),
-    CHEF_HAT("Koksmuts", "🎩", 5000, "Bakkers bakken 2× zo snel", Helper.BAKER),
-    TURBO("Turbofabriek", "⚙️", 15_000, "Fabrieken bakken 2× zo snel", Helper.FACTORY),
+/*
+ * What each upgrade does at a given level. Shared by the game and by the texts in the shop, so
+ * the shop always tells the truth.
+ */
+fun tapAt(level: Int) = 1L + 2L * level
+fun speedAt(level: Int) = 1.0 + 0.25 * level
+fun specialAt(level: Int) = 1f + 0.15f * level
+fun chocoAt(level: Int) = 5L + 3L * level
+fun mouthAt(level: Int) = 1f + 0.12f * level
+fun fireAt(level: Int) = 6f + 2f * level
+/** How far the monster sucks cookies in, in mouth sizes; 0 is no suction at all. */
+fun suctionAt(level: Int) = if (level == 0) 0f else 1.5f + 0.5f * level
+fun burstAt(level: Int) = 10 + 5 * level
+fun minisAt(level: Int) = level
+fun rainbowFactorAt(level: Int) = 3L + level
+fun rainbowTimeAt(level: Int) = 10f + 2f * level
+fun luckAt(level: Int) = 1f + 0.5f * level
+fun stomachAt(level: Int) = 2f * 0.8f.pow(level)
+fun treasureAt(level: Int) = 30L + 15L * level
+
+/**
+ * Upgrades with levels: every level makes something faster or bigger, and the next level costs
+ * more. Each upgrade is paid with one kind of cookie that the monster ate.
+ */
+enum class Upgrade(
+    val label: String,
+    val icon: String,
+    val currency: CookieKind,
+    val basePrice: Long,
+    val growth: Double,
+    val maxLevel: Int,
+    val describe: (Int) -> String,
+) {
+    TAP("Sterke vinger", "👆", CookieKind.NORMAL, 25, 1.6, 20, { "Elke tik op de fabriek: +${tapAt(it)}" }),
+    SPEED("Turbo-oven", "⚡", CookieKind.NORMAL, 100, 1.8, 25, { "Alle hulpjes bakken ${times(speedAt(it))} zo snel" }),
+    RECIPE("Geheim recept", "📜", CookieKind.NORMAL, 200, 1.7, 10, {
+        "Bijzondere koekjes komen ${times(specialAt(it).toDouble())} zo vaak"
+    }),
+    CHOCO("Extra chocola", "🍫", CookieKind.CHOCO, 5, 1.5, 20, { "Chocoladekoekjes zijn ${chocoAt(it)}× zoveel waard" }),
+    MOUTH("Grote mond", "👄", CookieKind.CHOCO, 10, 1.6, 10, { "De mond is ${times(mouthAt(it).toDouble())} zo groot" }),
+    FIRE("Heter pepertje", "🔥", CookieKind.SPICY, 3, 1.6, 10, { "Het vuurmonster duurt ${fireAt(it).toInt()} seconden" }),
+    SUCTION("Zuigkracht", "🌪️", CookieKind.SPICY, 5, 1.7, 8, {
+        if (it == 0) "Nog geen zuigkracht" else "Zuigt koekjes aan van ${times(suctionAt(it).toDouble())} de mond ver"
+    }),
+    BURST("Grotere knal", "💥", CookieKind.BURST, 3, 1.5, 10, { "Knalkoekjes knallen in ${burstAt(it)} koekjes" }),
+    MINIS("Mini-monsters", "👾", CookieKind.BURST, 5, 2.2, 4, {
+        if (it == 0) "Nog geen mini-monsters" else "${minisAt(it)} mini-monster${if (it == 1) "" else "s"} eten vanzelf mee"
+    }),
+    RAINBOW("Regenboogkracht", "🌈", CookieKind.RAINBOW, 2, 1.6, 10, {
+        "Regenboog: alles ${rainbowFactorAt(it)}× voor ${rainbowTimeAt(it).toInt()} seconden"
+    }),
+    LUCK("Gelukskoekje", "🍀", CookieKind.RAINBOW, 3, 1.8, 6, { "Gouden koekjes komen ${times(luckAt(it).toDouble())} zo vaak" }),
+    STOMACH("IJzeren maag", "🦾", CookieKind.BROCCOLI, 3, 1.5, 8, {
+        "Na broccoli ${String.format(Locale.forLanguageTag("nl"), "%.1f", stomachAt(it))} seconden misselijk"
+    }),
+    TREASURE("Gouden schat", "💰", CookieKind.GOLDEN, 1, 1.5, 10, { "Een gouden koekje geeft ${treasureAt(it)} seconden bakken" }),
 }
 
 /** Power-ups for the next run, bought with bakery cookies. */
@@ -59,57 +108,78 @@ enum class Boost(val label: String, val icon: String, val price: Long, val descr
 }
 
 /**
- * Oma's bakery, the cookie clicker: tap the big cookie, buy helpers that bake on their own (also
- * while the app is closed), and spend the bakery cookies on helpers and power-ups for running.
- * Kept in [prefs]; main thread only.
+ * Oma's bakery, a cookie clicker in the style of Leaf Blower Revolution: the factory throws
+ * everything that is baked onto the floor (also while the app is closed), and only what the
+ * cookie monster eats counts. Plain cookies are the bakery cookies; every special kind eaten also
+ * goes into its own stock, to pay for its own upgrades. Kept in [prefs]; main thread only.
  */
 class Bakery(private val prefs: SharedPreferences, private val clock: () -> Long = System::currentTimeMillis) {
+    /** Eaten bakery cookies, to spend. */
     var cookies by mutableDoubleStateOf(Double.fromBits(prefs.getLong(KEY_COOKIES, 0.0.toRawBits())))
         private set
+    /** Cookies thrown out of the factory, waiting to be eaten. */
+    val floor = CookieFloor().apply { pending = Double.fromBits(prefs.getLong(KEY_FLOOR, 0.0.toRawBits())) }
     private val helpers = mutableStateListOf<Int>().apply {
         for (helper in Helper.entries) add(prefs.getInt(KEY_HELPER_PREFIX + helper.name, 0))
     }
     private val boosts = mutableStateListOf<Int>().apply {
         for (boost in Boost.entries) add(prefs.getInt(KEY_BOOST_PREFIX + boost.name, 0))
     }
+    private val levels = mutableStateListOf<Int>().apply {
+        for (upgrade in Upgrade.entries) add(prefs.getInt(KEY_LEVEL_PREFIX + upgrade.name, 0))
+    }
+    /** How many of each special kind the monster ate and has not spent; plain cookies are [cookies]. */
+    private val wallet = mutableStateListOf<Long>().apply {
+        for (kind in CookieKind.entries) add(prefs.getLong(KEY_WALLET_PREFIX + kind.name, 0L))
+    }
     private var lastTick = prefs.getLong(KEY_LAST_TICK, clock())
-    private var upgrades by mutableStateOf(
-        prefs.getStringSet(KEY_UPGRADES, emptySet()).orEmpty()
-            .mapNotNull { name -> Upgrade.entries.firstOrNull { it.name == name } }
-            .toSet(),
-    )
 
-    /** Cookies baked while the app was closed, to tell the player about; 0 when there is nothing to tell. */
+    /** Cookies thrown out while the app was closed, to tell the player about; 0 when there is nothing to tell. */
     var offlineGain by mutableLongStateOf(0L)
+
+    init {
+        syncFloor()
+    }
 
     val perSecond get() = Helper.entries.sumOf { count(it) * rate(it) }
 
     /** What one [helper] bakes per second, upgrades included. */
-    fun rate(helper: Helper) = Upgrade.entries.fold(helper.perSecond) { rate, upgrade ->
-        if (upgrade.helper == helper && upgrade in upgrades) rate * 2 else rate
-    }
+    fun rate(helper: Helper) = helper.perSecond * speedAt(level(Upgrade.SPEED))
 
-    /** Cookies per tap on the big cookie. */
-    val tapValue get() = (if (has(Upgrade.STRONG_FINGER)) 2L else 1L) * (if (has(Upgrade.GOLDEN_PIN)) 2L else 1L)
+    val tapValue get() = tapAt(level(Upgrade.TAP))
+    val goldenFrequency get() = luckAt(level(Upgrade.LUCK))
+    val chocoFactor get() = chocoAt(level(Upgrade.CHOCO))
+    val mouthSize get() = mouthAt(level(Upgrade.MOUTH))
+    val fireTime get() = fireAt(level(Upgrade.FIRE))
+    val suctionReach get() = suctionAt(level(Upgrade.SUCTION))
+    val miniMonsters get() = minisAt(level(Upgrade.MINIS))
+    val rainbowFactor get() = rainbowFactorAt(level(Upgrade.RAINBOW))
+    val rainbowTime get() = rainbowTimeAt(level(Upgrade.RAINBOW))
+    val sickTime get() = stomachAt(level(Upgrade.STOMACH))
 
-    /** How much sooner the golden cookie shows up. */
-    val goldenFrequency get() = if (has(Upgrade.LUCKY)) 2 else 1
-
-    fun has(upgrade: Upgrade) = upgrade in upgrades
+    fun level(upgrade: Upgrade) = levels[upgrade.ordinal]
 
     fun count(helper: Helper) = helpers[helper.ordinal]
 
     fun count(boost: Boost) = boosts[boost.ordinal]
 
+    /** What the player has of [kind] to spend; for plain cookies that is the bakery cookies. */
+    fun stock(kind: CookieKind): Long = if (kind == CookieKind.NORMAL) floor(cookies).toLong() else wallet[kind.ordinal]
+
     fun price(helper: Helper) = (helper.basePrice * PRICE_GROWTH.pow(count(helper))).roundToLong()
 
-    /** Adds what the helpers baked since the last call; after a long break, also tells the player. */
+    /** The price of the next level, in [Upgrade.currency]. */
+    fun price(upgrade: Upgrade) = (upgrade.basePrice * upgrade.growth.pow(level(upgrade))).roundToLong()
+
+    fun maxed(upgrade: Upgrade) = level(upgrade) >= upgrade.maxLevel
+
+    /** Sends what the helpers baked since the last call to the floor; after a long break, also tells the player. */
     fun tick() {
         val now = clock()
         val away = now - lastTick
         lastTick = now
         val gained = perSecond * away.coerceIn(0L, MAX_OFFLINE_MS) / 1000.0
-        cookies += gained
+        floor.pending += gained
         if (away >= OFFLINE_MESSAGE_MS && gained >= 1.0) offlineGain += gained.toLong()
     }
 
@@ -119,18 +189,28 @@ class Bakery(private val prefs: SharedPreferences, private val clock: () -> Long
         save()
     }
 
-    /** Bakes one tap's worth of cookies and returns how many. */
+    /** Throws one tap's worth of cookies out of the factory and returns how many. */
     fun tap(): Long {
         val value = tapValue
-        cookies += value
-        save()
+        floor.throwNow(value)
         return value
     }
 
-    /** The golden cookie: half a minute of baking, or a small gift when nothing bakes yet. */
+    /** The cookie monster ate [value] bakery cookies. */
+    fun eat(value: Long) {
+        cookies += value
+    }
+
+    /** The cookie monster ate a special cookie of [kind]: it goes into the stock for upgrades. */
+    fun collect(kind: CookieKind) {
+        wallet[kind.ordinal]++
+    }
+
+    /** The golden cookie: a while of baking at once, or a small gift when nothing bakes yet. */
     fun collectGolden(): Long {
-        val bonus = max(GOLDEN_MINIMUM, (perSecond * GOLDEN_SECONDS).roundToLong())
+        val bonus = max(GOLDEN_MINIMUM, (perSecond * treasureAt(level(Upgrade.TREASURE))).roundToLong())
         cookies += bonus
+        collect(CookieKind.GOLDEN)
         save()
         return bonus
     }
@@ -153,13 +233,27 @@ class Bakery(private val prefs: SharedPreferences, private val clock: () -> Long
         return true
     }
 
+    /** Buys the next level of [upgrade], paying in its own kind of cookie. */
     fun buy(upgrade: Upgrade): Boolean {
-        if (has(upgrade) || cookies < upgrade.price) return false
-        tick()
-        cookies -= upgrade.price
-        upgrades = upgrades + upgrade
+        if (maxed(upgrade) || !spend(upgrade.currency, price(upgrade))) return false
+        levels[upgrade.ordinal]++
+        syncFloor()
         save()
         return true
+    }
+
+    /** Pays [amount] cookies of [kind]; false, and nothing paid, when there are not enough. */
+    fun spend(kind: CookieKind, amount: Long): Boolean {
+        if (stock(kind) < amount) return false
+        if (kind == CookieKind.NORMAL) cookies -= amount else wallet[kind.ordinal] -= amount
+        save()
+        return true
+    }
+
+    /** Hands out [amount] cookies of [kind], for example as loot. */
+    fun gain(kind: CookieKind, amount: Long) {
+        if (kind == CookieKind.NORMAL) cookies += amount else wallet[kind.ordinal] += amount
+        save()
     }
 
     /** Takes one [boost] along on a run; false when there is none left. */
@@ -172,9 +266,21 @@ class Bakery(private val prefs: SharedPreferences, private val clock: () -> Long
 
     fun save() = prefs.edit {
         putLong(KEY_COOKIES, cookies.toRawBits())
+        putLong(KEY_FLOOR, floor.total.toRawBits())
         putLong(KEY_LAST_TICK, lastTick)
         for (helper in Helper.entries) putInt(KEY_HELPER_PREFIX + helper.name, count(helper))
         for (boost in Boost.entries) putInt(KEY_BOOST_PREFIX + boost.name, count(boost))
-        putStringSet(KEY_UPGRADES, upgrades.mapTo(HashSet()) { it.name })
+        for (upgrade in Upgrade.entries) putInt(KEY_LEVEL_PREFIX + upgrade.name, level(upgrade))
+        for (kind in CookieKind.entries) putLong(KEY_WALLET_PREFIX + kind.name, wallet[kind.ordinal])
+    }
+
+    /** The factory upgrades change what comes out of it. */
+    private fun syncFloor() {
+        floor.specialChance = specialAt(level(Upgrade.RECIPE))
+        floor.burstPieces = burstAt(level(Upgrade.BURST))
     }
 }
+
+/** A multiplier the way a kid reads it: "2×", "1,5×". */
+private fun times(factor: Double): String =
+    String.format(Locale.forLanguageTag("nl"), "%.2f", factor).trimEnd('0').trimEnd(',') + "×"
