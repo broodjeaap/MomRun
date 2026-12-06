@@ -186,6 +186,9 @@ fun BakeryScreen(bakery: Bakery, wardrobe: Wardrobe, onBack: () -> Unit) {
         Spacer(Modifier.height(6.dp))
         StockRow(bakery)
         Text("Oma bakt ${formatRate(bakery.perSecond)} koekjes per seconde", style = label(15.sp))
+        if (bakery.goalBonus > 1.0) {
+            Text("🏆 Opdrachten: +${formatPercent((bakery.goalBonus - 1.0) * 100)}% op elk koekje", style = label(15.sp))
+        }
         Spacer(Modifier.height(8.dp))
 
         CookieWorks(bakery, wardrobe)
@@ -289,6 +292,7 @@ private fun CookieWorks(bakery: Bakery, wardrobe: Wardrobe) {
             val factor = if (feast.rainbow > 0f) bakery.rainbowFactor else 1L
             for (cookie in eaten) {
                 eater.chomp = 0.3f
+                bakery.ate(cookie.kind)
                 // Special cookies also go into their own stock, to pay for upgrades.
                 if (cookie.kind != CookieKind.NORMAL && cookie.kind != CookieKind.RUN && cookie.kind != CookieKind.GOLDEN) {
                     bakery.collect(cookie.kind)
@@ -743,7 +747,7 @@ private fun helperRate(perSecond: Double) = when {
     else -> "${formatRate(perSecond)} koekjes per seconde"
 }
 
-private fun formatCount(count: Long): String = String.format(Locale.forLanguageTag("nl"), "%,d", count)
+fun formatCount(count: Long): String = String.format(Locale.forLanguageTag("nl"), "%,d", count)
 
 private fun formatRate(perSecond: Double): String =
     if (perSecond == floor(perSecond)) "${perSecond.toLong()}" else String.format(Locale.forLanguageTag("nl"), "%.1f", perSecond)

@@ -207,6 +207,21 @@ class GameState(private val random: Random = Random.Default) {
     /** Seconds since the last cookie was grabbed. */
     var cookieAge = 99f
         private set
+    /** What the kid did this run, for the goals. */
+    var jumps = 0
+        private set
+    var rolls = 0
+        private set
+    var laneSwitches = 0
+        private set
+    var crashes = 0
+        private set
+    var shieldSaves = 0
+        private set
+    /** When the kid first bumped into something this run; negative before that. */
+    private var firstHit = -1f
+    /** Seconds run before the first bump; the whole run when there was none. */
+    val cleanTime get() = if (firstHit < 0f) runTime else firstHit
 
     val obstacles = ArrayList<Obstacle>()
     val cookies = ArrayList<Cookie>()
@@ -245,8 +260,14 @@ class GameState(private val random: Random = Random.Default) {
             Phase.PAUSED -> phase = Phase.RUNNING
             Phase.RUNNING -> when (swipe) {
                 Swipe.TAP, Swipe.UP -> jumpBuffer = JUMP_BUFFER_TIME
-                Swipe.LEFT -> lane = max(lane - 1, -1)
-                Swipe.RIGHT -> lane = min(lane + 1, 1)
+                Swipe.LEFT -> if (lane > -1) {
+                    lane--
+                    laneSwitches++
+                }
+                Swipe.RIGHT -> if (lane < 1) {
+                    lane++
+                    laneSwitches++
+                }
                 Swipe.DOWN -> roll()
             }
             else -> Unit
@@ -283,6 +304,12 @@ class GameState(private val random: Random = Random.Default) {
         shoutTimer = 1.5f
         message = null
         cookieAge = 99f
+        jumps = 0
+        rolls = 0
+        laneSwitches = 0
+        crashes = 0
+        shieldSaves = 0
+        firstHit = -1f
         obstacles.clear()
         cookies.clear()
         untilNextRow = 25f
@@ -290,6 +317,7 @@ class GameState(private val random: Random = Random.Default) {
 
     private fun roll() {
         rollTime = ROLL_TIME
+        rolls++
         jumpBuffer = 0f
         if (height > 0f) speedY = min(speedY, -SLAM_SPEED)
     }
@@ -375,6 +403,7 @@ class GameState(private val random: Random = Random.Default) {
         if (height <= 0f && jumpBuffer > 0f) {
             speedY = if (superJumpTime > 0f) SUPER_JUMP_SPEED else JUMP_SPEED
             jumpBuffer = 0f
+            jumps++
             rollTime = 0f
         }
         if (height > 0f || speedY > 0f) {
@@ -538,14 +567,17 @@ class GameState(private val random: Random = Random.Default) {
     private fun hitObstacle(obstacle: Obstacle) {
         obstacle.hitAge = 0f
         obstacle.hitSide = if (x > laneX(obstacle.lane)) -1f else 1f
+        if (firstHit < 0f) firstHit = runTime
         if (hasShield) {
             hasShield = false
+            shieldSaves++
             invincible = HIT_INVINCIBLE_TIME
             shake = 0.2f
             showMessage("SCHILD!")
             return
         }
         showMessage("AU!")
+        crashes++
         if (dangerTime > 0f) {
             // Second crash within the danger time: oma has you.
             phase = Phase.CAUGHT

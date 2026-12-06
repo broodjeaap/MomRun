@@ -320,6 +320,10 @@ private fun TownScreen(campaign: Campaign, bakery: Bakery, onLeave: () -> Unit) 
             style = label(14.sp),
         )
         Text("Elke week komen er nieuwe soldaten bij om te kopen.", style = label(14.sp))
+        Text(
+            if (campaign.builtToday) "🔨 Vandaag is er al gebouwd. Morgen mag je weer!" else "🔨 Je mag één gebouw per dag bouwen of upgraden.",
+            style = label(14.sp, GOLD),
+        )
         Spacer(Modifier.height(8.dp))
         for (building in Building.entries) {
             BuildingCard(campaign, bakery, building)
@@ -346,12 +350,17 @@ private fun BuildingCard(campaign: Campaign, bakery: Bakery, building: Building)
             Text(building.icon, fontSize = 30.sp)
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
-                Text(building.label, style = label(18.sp, GOLD))
+                val level = campaign.upgrades[building.ordinal]
+                Text(
+                    building.label + if (building in campaign.built) " · niveau $level/$MAX_UPGRADE" else "",
+                    style = label(18.sp, GOLD),
+                )
                 Text("${unit.icon} ${unit.label}${if (unit.ranged) " (schiet)" else ""}", style = label(15.sp))
                 Text(
                     "Aanval ${unit.attack} · verdediging ${unit.defense} · schade ${unit.minDamage}-${unit.maxDamage} · leven ${unit.health} · snelheid ${unit.speed}",
                     style = label(12.sp),
                 )
+                if (level > 0) Text("Upgrades: +$level aanval/verdediging · ${campaign.weekly(building)} per week", style = label(12.sp, GOLD))
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -367,8 +376,9 @@ private fun BuildingCard(campaign: Campaign, bakery: Bakery, building: Building)
                     CurrencyIcon(special, 16.dp)
                 }
                 Spacer(Modifier.weight(1f))
-                ActionButton("Bouwen", affordable) {
-                    if (bakery.stock(CookieKind.NORMAL) >= building.price &&
+                ActionButton("Bouwen", affordable && !campaign.builtToday) {
+                    if (!campaign.builtToday &&
+                        bakery.stock(CookieKind.NORMAL) >= building.price &&
                         (special == null || bakery.stock(special) >= building.specialPrice)
                     ) {
                         bakery.spend(CookieKind.NORMAL, building.price)
@@ -392,6 +402,32 @@ private fun BuildingCard(campaign: Campaign, bakery: Bakery, building: Building)
                 val count = min(wanted, min(available, affordable))
                 ActionButton(text, count > 0) {
                     if (count > 0 && bakery.spend(CookieKind.NORMAL, unit.price * count)) campaign.recruit(unit, count)
+                }
+            }
+        }
+        if (campaign.maxed(building)) {
+            Spacer(Modifier.height(6.dp))
+            Text("Helemaal geüpgraded! ⭐", style = label(14.sp, GOLD))
+            return@Column
+        }
+        val price = campaign.upgradePrice(building)
+        val special = building.special
+        val specialPrice = campaign.upgradeSpecialPrice(building)
+        fun canPay() = bakery.stock(CookieKind.NORMAL) >= price && (special == null || bakery.stock(special) >= specialPrice)
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Upgrade: $price", style = label(14.sp))
+            CurrencyIcon(CookieKind.NORMAL, 16.dp)
+            if (special != null) {
+                Text(" + $specialPrice", style = label(14.sp))
+                CurrencyIcon(special, 16.dp)
+            }
+            Spacer(Modifier.weight(1f))
+            ActionButton("⬆ Upgrade", canPay() && !campaign.builtToday) {
+                if (!campaign.builtToday && canPay()) {
+                    bakery.spend(CookieKind.NORMAL, price)
+                    if (special != null) bakery.spend(special, specialPrice)
+                    campaign.upgrade(building)
                 }
             }
         }

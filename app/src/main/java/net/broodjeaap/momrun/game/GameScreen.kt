@@ -75,10 +75,11 @@ private val SHIELD_BLUE = Color(0xFF81D4FA)
 
 /** The 3D game with the shop, the score, oma's shouts and the game over screen drawn on top. */
 @Composable
-fun GameScreen(view: GameView, hud: Hud, wardrobe: Wardrobe, bakery: Bakery, heroes: HeroesStore, modifier: Modifier = Modifier) {
+fun GameScreen(view: GameView, hud: Hud, wardrobe: Wardrobe, bakery: Bakery, heroes: HeroesStore, goals: Goals, modifier: Modifier = Modifier) {
     val ui = remember { HudUi() }
     var showBakery by rememberSaveable { mutableStateOf(false) }
     var showHeroes by rememberSaveable { mutableStateOf(false) }
+    var showGoals by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(hud) {
         while (true) withFrameNanos {
             ui.sync(hud)
@@ -86,31 +87,47 @@ fun GameScreen(view: GameView, hud: Hud, wardrobe: Wardrobe, bakery: Bakery, her
             // Cookies of a finished run go into the piggy bank, once.
             if (ui.phase == Phase.GAME_OVER && ui.runId != ui.bankedRun) {
                 wardrobe.addCookies(ui.cookies)
+                // The run is over, so the GL thread no longer changes these.
+                goals.ranRun(hud)
                 ui.bankedRun = ui.runId
             }
+            goals.check(ui.record)
+        }
+    }
+    LaunchedEffect(goals.news) {
+        if (goals.news != null) {
+            delay(2500)
+            goals.news = null
         }
     }
     // The bakery and the heroes have their own 3D view; the street behind them need not be drawn.
-    val covered = ui.phase == Phase.TITLE && (showBakery || showHeroes)
+    val covered = ui.phase == Phase.TITLE && (showBakery || showHeroes || showGoals)
     DisposableEffect(covered) {
         if (covered) view.onPause() else view.onResume()
         onDispose { }
     }
     // Power-ups bought in the bakery go along automatically.
-    val play = { view.startRun(Boost.entries.filterTo(HashSet()) { bakery.use(it) }) }
+    val play = {
+        val taken = Boost.entries.filterTo(HashSet()) { bakery.use(it) }
+        goals.tookBoosts(taken.size)
+        view.startRun(taken)
+    }
     Box(modifier.fillMaxSize()) {
         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
         when (ui.phase) {
             Phase.TITLE -> when {
                 showHeroes -> HeroesScreen(heroes, bakery, wardrobe, onBack = { showHeroes = false })
                 showBakery -> BakeryScreen(bakery, wardrobe, onBack = { showBakery = false })
+                showGoals -> GoalsScreen(goals, onBack = { showGoals = false })
                 else -> TitleScreen(
                     wardrobe,
                     bakery,
+                    goals,
                     ui.record,
                     onPlay = play,
                     onBakery = { showBakery = true },
                     onHeroes = { showHeroes = true },
+                    onGoals = { showGoals = true },
                 )
             }
             Phase.RUNNING, Phase.CAUGHT -> RunHud(ui)
@@ -144,6 +161,19 @@ fun GameScreen(view: GameView, hud: Hud, wardrobe: Wardrobe, bakery: Bakery, her
                     showBakery = true
                 }
             }
+        }
+        goals.news?.let {
+            Text(
+                it,
+                style = plain(20.sp, CHOCOLATE_BROWN),
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(top = 64.dp, start = 16.dp, end = 16.dp)
+                    .background(YELLOW, RoundedCornerShape(20.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            )
         }
     }
 }
@@ -204,10 +234,12 @@ private class HudUi {
 private fun TitleScreen(
     wardrobe: Wardrobe,
     bakery: Bakery,
+    goals: Goals,
     record: Int,
     onPlay: () -> Unit,
     onBakery: () -> Unit,
     onHeroes: () -> Unit,
+    onGoals: () -> Unit,
 ) {
     val baked by remember { derivedStateOf { floor(bakery.cookies).toLong() } }
     var category by remember { mutableStateOf(Category.SHIRT) }
@@ -307,6 +339,8 @@ private fun TitleScreen(
             BigButton("🧁 Bakkerij", primary = false, modifier = Modifier.weight(1f), onClick = onBakery)
             BigButton("⚔️ Helden", primary = false, modifier = Modifier.weight(1f), onClick = onHeroes)
         }
+        Spacer(Modifier.height(8.dp))
+        BigButton("🏆 Opdrachten ${goals.count}/${goals.all.size}", primary = false, modifier = Modifier.fillMaxWidth(), onClick = onGoals)
         Spacer(Modifier.height(8.dp))
         BigButton("SPELEN!", primary = true, modifier = Modifier.fillMaxWidth(), onClick = onPlay)
         Spacer(Modifier.height(8.dp))

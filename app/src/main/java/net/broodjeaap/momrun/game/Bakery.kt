@@ -20,6 +20,9 @@ private const val KEY_BOOST_PREFIX = "boost_"
 private const val KEY_LEVEL_PREFIX = "level_"
 private const val KEY_WALLET_PREFIX = "wallet_"
 private const val KEY_FLOOR = "bakery_floor"
+private const val KEY_TOTAL_EATEN = "bakery_total_eaten"
+private const val KEY_TAPS = "bakery_taps"
+private const val KEY_EATEN_PREFIX = "eaten_"
 private const val PRICE_GROWTH = 1.15
 /** Oma bakes for at most this long while the app is closed. */
 private const val MAX_OFFLINE_MS = 8L * 60 * 60 * 1000
@@ -133,6 +136,16 @@ class Bakery(private val prefs: SharedPreferences, private val clock: () -> Long
         for (kind in CookieKind.entries) add(prefs.getLong(KEY_WALLET_PREFIX + kind.name, 0L))
     }
     private var lastTick = prefs.getLong(KEY_LAST_TICK, clock())
+    /** Every bakery cookie ever earned, also the ones spent since; for the goals. */
+    var totalEaten = Double.fromBits(prefs.getLong(KEY_TOTAL_EATEN, 0.0.toRawBits()))
+        private set
+    /** Taps on the factory, ever. */
+    var taps = prefs.getLong(KEY_TAPS, 0L)
+        private set
+    /** How many cookies of each kind the monsters ever ate. */
+    private val eatenKinds = LongArray(CookieKind.entries.size) { prefs.getLong(KEY_EATEN_PREFIX + CookieKind.entries[it].name, 0L) }
+    /** What every eaten bakery cookie is multiplied by, thanks to the goals reached. */
+    var goalBonus by mutableDoubleStateOf(1.0)
 
     /** Cookies thrown out while the app was closed, to tell the player about; 0 when there is nothing to tell. */
     var offlineGain by mutableLongStateOf(0L)
@@ -162,6 +175,8 @@ class Bakery(private val prefs: SharedPreferences, private val clock: () -> Long
     fun count(helper: Helper) = helpers[helper.ordinal]
 
     fun count(boost: Boost) = boosts[boost.ordinal]
+
+    fun eaten(kind: CookieKind) = eatenKinds[kind.ordinal]
 
     /** What the player has of [kind] to spend; for plain cookies that is the bakery cookies. */
     fun stock(kind: CookieKind): Long = if (kind == CookieKind.NORMAL) floor(cookies).toLong() else wallet[kind.ordinal]
@@ -193,12 +208,20 @@ class Bakery(private val prefs: SharedPreferences, private val clock: () -> Long
     fun tap(): Long {
         val value = tapValue
         floor.throwNow(value)
+        taps++
         return value
     }
 
-    /** The cookie monster ate [value] bakery cookies. */
+    /** The cookie monster ate [value] bakery cookies; the goals make them worth more. */
     fun eat(value: Long) {
-        cookies += value
+        val gain = value * goalBonus
+        cookies += gain
+        totalEaten += gain
+    }
+
+    /** A monster ate one cookie of [kind], whatever it does. */
+    fun ate(kind: CookieKind) {
+        eatenKinds[kind.ordinal]++
     }
 
     /** The cookie monster ate a special cookie of [kind]: it goes into the stock for upgrades. */
@@ -210,6 +233,7 @@ class Bakery(private val prefs: SharedPreferences, private val clock: () -> Long
     fun collectGolden(): Long {
         val bonus = max(GOLDEN_MINIMUM, (perSecond * treasureAt(level(Upgrade.TREASURE))).roundToLong())
         cookies += bonus
+        totalEaten += bonus
         collect(CookieKind.GOLDEN)
         save()
         return bonus
@@ -272,6 +296,9 @@ class Bakery(private val prefs: SharedPreferences, private val clock: () -> Long
         for (boost in Boost.entries) putInt(KEY_BOOST_PREFIX + boost.name, count(boost))
         for (upgrade in Upgrade.entries) putInt(KEY_LEVEL_PREFIX + upgrade.name, level(upgrade))
         for (kind in CookieKind.entries) putLong(KEY_WALLET_PREFIX + kind.name, wallet[kind.ordinal])
+        putLong(KEY_TOTAL_EATEN, totalEaten.toRawBits())
+        putLong(KEY_TAPS, taps)
+        for (kind in CookieKind.entries) putLong(KEY_EATEN_PREFIX + kind.name, eatenKinds[kind.ordinal])
     }
 
     /** The factory upgrades change what comes out of it. */

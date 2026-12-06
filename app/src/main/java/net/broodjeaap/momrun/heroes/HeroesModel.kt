@@ -6,7 +6,9 @@ import androidx.compose.runtime.setValue
 import net.broodjeaap.momrun.game.CookieKind
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sign
 import kotlin.random.Random
 
@@ -15,6 +17,10 @@ const val MAP_H = 14
 const val MOVES_PER_DAY = 8
 const val MAX_STACKS = 5
 const val DAYS_PER_WEEK = 7
+/** How often each castle building can be upgraded. */
+const val MAX_UPGRADE = 20
+/** Every upgrade costs this much more than the one before. */
+private const val UPGRADE_GROWTH = 1.4
 private const val START_ARMY = 20
 
 data class Point(val x: Int, val y: Int)
@@ -248,6 +254,10 @@ class Campaign(val seed: Long, val level: Int) {
     val cleared = mutableSetOf<Int>()
     val owned = mutableSetOf<Int>()
     var won = false
+    /** How often each building was upgraded; by [Building.ordinal]. */
+    val upgrades = IntArray(Building.entries.size)
+    /** Only one building can be built or upgraded each day, like in Heroes. */
+    var builtToday = false
 
     /** Bumped on every change, so the screens redraw. */
     var version by mutableIntStateOf(0)
@@ -257,6 +267,20 @@ class Campaign(val seed: Long, val level: Int) {
 
     /** Extra attack and defense for the hero's soldiers. */
     val bonus get() = heroLevel - 1
+
+    /** The hero's bonus plus the upgrades of the building that trains [type]. */
+    fun bonusFor(type: UnitType) = bonus + (Building.entries.firstOrNull { it.unit == type }?.let { upgrades[it.ordinal] } ?: 0)
+
+    /** Soldiers [building] brings each week: every upgrade adds half of the base. */
+    fun weekly(building: Building) = building.unit.weekly * (2 + upgrades[building.ordinal]) / 2
+
+    fun maxed(building: Building) = upgrades[building.ordinal] >= MAX_UPGRADE
+
+    /** Plain cookies for the next upgrade of [building]. */
+    fun upgradePrice(building: Building) = (max(building.price, 100L) * UPGRADE_GROWTH.pow(upgrades[building.ordinal] + 1)).roundToLong()
+
+    /** Special cookies for the next upgrade, for buildings that need them. */
+    fun upgradeSpecialPrice(building: Building) = building.specialPrice * (upgrades[building.ordinal] + 1)
 
     val xpForNext get() = 100L * heroLevel * heroLevel
 
@@ -346,18 +370,29 @@ class Campaign(val seed: Long, val level: Int) {
     fun endDay(): Long {
         day++
         moves = MOVES_PER_DAY
+        builtToday = false
         if ((day - 1) % DAYS_PER_WEEK == 0) weeklyGrowth()
         changed()
         return owned.sumOf { id -> map.things.first { it.id == id }.amount }
     }
 
     private fun weeklyGrowth() {
-        for (building in built) available[building.unit.ordinal] += building.unit.weekly
+        for (building in built) available[building.unit.ordinal] += weekly(building)
     }
 
     /** Builds [building]; the caller has paid already. New buildings bring this week's soldiers right away. */
     fun build(building: Building) {
-        if (built.add(building)) available[building.unit.ordinal] += building.unit.weekly
+        if (builtToday) return
+        if (built.add(building)) available[building.unit.ordinal] += weekly(building)
+        builtToday = true
+        changed()
+    }
+
+    /** Upgrades [building] one level; the caller has paid already. Uses up today's building. */
+    fun upgrade(building: Building) {
+        if (builtToday || building !in built || maxed(building)) return
+        upgrades[building.ordinal]++
+        builtToday = true
         changed()
     }
 
@@ -368,7 +403,7 @@ class Campaign(val seed: Long, val level: Int) {
         changed()
     }
 
-    fun startBattle(thing: Thing) = Battle(army, thing.army, bonus)
+    fun startBattle(thing: Thing) = Battle(army, thing.army, ::bonusFor)
 
     /** Settles a battle: the survivors stay with the hero; a win clears the army and pays out. */
     fun finishBattle(thing: Thing, battle: Battle, random: Random = Random.Default): Reward? {
@@ -407,6 +442,7 @@ class Campaign(val seed: Long, val level: Int) {
         next.army.addAll(army)
         next.garrison.addAll(garrison)
         next.built.addAll(built)
+        upgrades.copyInto(next.upgrades)
         available.copyInto(next.available)
         return next
     }
@@ -429,10 +465,10 @@ private const val LOG_LINES = 4
 
 /**
  * A turn-based battle like in Heroes: every stack takes its turn by speed, walks, and hits an
- * enemy next to it (who hits back once a round), or shoots from afar. [bonus] is the hero's
- * extra attack and defense for the player's side.
+ * enemy next to it (who hits back once a round), or shoots from afar. [bonus] is the extra
+ * attack and defense of each soldier type on the player's side.
  */
-class Battle(playerArmy: List<Stack>, enemyArmy: List<Stack>, private val bonus: Int, private val random: Random = Random.Default) {
+class Battle(playerArmy: List<Stack>, enemyArmy: List<Stack>, private val bonus: (UnitType) -> Int, private val random: Random = Random.Default) {
     val fighters = ArrayList<Fighter>()
     private val queue = ArrayDeque<Fighter>()
     var active: Fighter? = null
@@ -567,8 +603,8 @@ class Battle(playerArmy: List<Stack>, enemyArmy: List<Stack>, private val bonus:
     }
 
     private fun damage(attacker: Fighter, target: Fighter): Int {
-        val attack = attacker.type.attack + if (attacker.side == Side.PLAYER) bonus else 0
-        var defense = (target.type.defense + if (target.side == Side.PLAYER) bonus else 0).toDouble()
+        val attack = attacker.type.attack + if (attacker.side == Side.PLAYER) bonus(attacker.type) else 0
+        var defense = (target.type.defense + if (target.side == Side.PLAYER) bonus(target.type) else 0).toDouble()
         if (target.defending) defense *= 1.3
         val rolls = minOf(attacker.count, 10)
         var total = 0

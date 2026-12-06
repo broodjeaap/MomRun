@@ -51,6 +51,8 @@ private fun Campaign.toJson() = JSONObject().apply {
     put("cleared", JSONArray(cleared.toList()))
     put("owned", JSONArray(owned.toList()))
     put("won", won)
+    put("upgrades", JSONArray(upgrades.toList()))
+    put("builtToday", builtToday)
 }
 
 private fun List<Stack>.toJson() = JSONArray(map { JSONObject().put("type", it.type.name).put("count", it.count) })
@@ -72,6 +74,9 @@ private fun campaignFrom(json: JSONObject) = Campaign(json.getLong("seed"), json
     val ownedIds = json.getJSONArray("owned")
     for (i in 0 until ownedIds.length()) owned += ownedIds.getInt(i)
     won = json.getBoolean("won")
+    // Saves from before upgrades existed have neither.
+    json.optJSONArray("upgrades")?.let { for (i in 0 until minOf(it.length(), upgrades.size)) upgrades[i] = it.getInt(i) }
+    builtToday = json.optBoolean("builtToday")
 }
 
 private fun stacksFrom(array: JSONArray) = (0 until array.length()).map {

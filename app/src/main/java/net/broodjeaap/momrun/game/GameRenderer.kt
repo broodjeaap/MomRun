@@ -129,6 +129,13 @@ class GameRenderer(
         hud.cookies = game.cookieCount
         hud.record = game.record
         hud.meters = game.distance.toInt()
+        hud.runSeconds = game.runTime
+        hud.cleanSeconds = game.cleanTime
+        hud.jumps = game.jumps
+        hud.rolls = game.rolls
+        hud.laneSwitches = game.laneSwitches
+        hud.crashes = game.crashes
+        hud.shieldSaves = game.shieldSaves
         hud.cookieAge = game.cookieAge
         hud.dangerTime = game.dangerTime
         hud.magnetTime = game.magnetTime

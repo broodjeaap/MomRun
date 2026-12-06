@@ -20,6 +20,15 @@ class Hud {
     @Volatile var doubleCookies = false
     @Volatile var omaSleepy = false
 
+    /** What the kid did this run, for the goals. */
+    @Volatile var runSeconds = 0f
+    @Volatile var cleanSeconds = 0f
+    @Volatile var jumps = 0
+    @Volatile var rolls = 0
+    @Volatile var laneSwitches = 0
+    @Volatile var crashes = 0
+    @Volatile var shieldSaves = 0
+
     @Volatile var message: String? = null
     @Volatile var messageAge = 0f
     @Volatile var messageX = 0f

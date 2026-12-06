@@ -13,6 +13,7 @@ import net.broodjeaap.momrun.game.Bakery
 import net.broodjeaap.momrun.game.GameScreen
 import net.broodjeaap.momrun.game.GameState
 import net.broodjeaap.momrun.game.GameView
+import net.broodjeaap.momrun.game.Goals
 import net.broodjeaap.momrun.game.Hud
 import net.broodjeaap.momrun.game.Wardrobe
 import net.broodjeaap.momrun.heroes.HeroesStore
@@ -26,6 +27,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var wardrobe: Wardrobe
     private lateinit var bakery: Bakery
     private lateinit var heroes: HeroesStore
+    private lateinit var goals: Goals
     private lateinit var gameView: GameView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,6 +39,7 @@ class MainActivity : ComponentActivity() {
         wardrobe = Wardrobe(prefs)
         bakery = Bakery(prefs)
         heroes = HeroesStore(prefs)
+        goals = Goals(prefs, bakery, wardrobe, heroes)
         gameView = GameView(this, game, hud) { wardrobe.outfit }
         enableEdgeToEdge()
         WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -46,7 +49,7 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
             MomRunTheme {
-                GameScreen(gameView, hud, wardrobe, bakery, heroes)
+                GameScreen(gameView, hud, wardrobe, bakery, heroes, goals)
             }
         }
     }
